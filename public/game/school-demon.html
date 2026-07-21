@@ -23,6 +23,17 @@
     color:var(--bone);background:rgba(22,28,25,.8);border:1px solid rgba(207,201,184,.5);
     user-select:none;-webkit-user-select:none;touch-action:none;}
   #actBtn.pressed{background:rgba(142,27,27,.5);}
+  #dashBtn{position:fixed;left:22px;bottom:30px;width:78px;height:78px;border-radius:50%;
+    display:flex;align-items:center;justify-content:center;font-size:16px;letter-spacing:.1em;
+    color:var(--bone);background:rgba(22,28,25,.8);border:1px solid rgba(207,201,184,.5);
+    user-select:none;-webkit-user-select:none;touch-action:none;}
+  #dashBtn.pressed{background:rgba(120,150,190,.4);}
+  #dashBtn.empty{opacity:.4;}
+  #stamWrap{position:fixed;left:16px;right:16px;top:42px;height:4px;
+    background:rgba(207,201,184,.14);border-radius:2px;pointer-events:none;overflow:hidden;}
+  #stamBar{height:100%;width:100%;background:linear-gradient(90deg,#6f8fb0,#9db8d4);
+    transition:background .2s;}
+  #stamBar.low{background:linear-gradient(90deg,#8e1b1b,#c04a4a);}
   .overlay{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;
     justify-content:center;gap:18px;background:rgba(4,6,6,.9);text-align:center;padding:24px;}
   .overlay h1{font-size:34px;letter-spacing:.35em;font-weight:600;
@@ -42,17 +53,20 @@
   <div>生存者 <b id="alive">3</b></div>
   <div>発電機 <b id="gens">0</b> / 2</div>
 </div>
+<div id="stamWrap" class="hidden"><div id="stamBar"></div></div>
 <div id="actBtn" class="hidden">修理</div>
+<div id="dashBtn" class="hidden">走る</div>
 
 <div id="title" class="overlay">
   <h1>校舎ノ鬼</h1>
   <p>深夜の校舎に、鬼が出る。<br>
      発電機を二台動かせば、夜は明ける。<br><br>
      移動 — 画面をなぞる / WASD<br>
+     ダッシュ — 走るボタン / Shift(スタミナ消費)<br>
      発電機 — そばに立てば修理が進む<br>
-     ボタン — 板を倒して道を塞ぐ(Eキー)<br><br>
-     鬼はあなたより速い。<br>
-     板で道を塞ぎ、時間を稼げ。</p>
+     板を倒す — 修理ボタン / Eキー<br><br>
+     鬼は歩きより速い。<br>
+     ダッシュで振り切り、板で道を塞げ。</p>
   <button id="startBtn">はじめる</button>
 </div>
 
@@ -70,6 +84,14 @@ const WALL_H = 26;
 const GENS_NEED = 2;      // 勝利に必要な発電機
 const REPAIR_SEC = 6;     // プレイヤー1人での修理秒数
 const BREAK_SEC = 1.8;    // 鬼が板を壊す時間
+
+// ダッシュ(スタミナ)
+const WALK_SPD  = 2.9;    // 通常移動(鬼より遅い)
+const DASH_SPD  = 4.2;    // ダッシュ中(鬼より速い)
+const STAM_MAX  = 2.2;    // スタミナ満タンの秒数
+const STAM_DRAIN= 1.0;    // 1秒あたりの消費
+const STAM_REGEN= 0.55;   // 1秒あたりの回復
+const STAM_LOCK = 0.6;    // 使い切った後、回復し始めるまでの硬直
 
 const MAP = [
 "################",
@@ -111,15 +133,15 @@ function makeActor(gx,gy,kind){
   return {gx, gy, kind, alive:true, speed:0,
           path:[], repath:0, wanderT:0, wx:0, wy:0,
           bob:Math.random()*6, stun:0, breaking:null, breakT:0,
-          repairing:false};
+          repairing:false, stam:STAM_MAX, stamLock:0, dashing:false};
 }
 let player, npcs, oni, actors, gens, pallets;
 
 function reset(){
-  player = makeActor(2.5, 13.5, 'player'); player.speed = 3.3;  // 鬼(3.1)より速い
+  player = makeActor(2.5, 13.5, 'player'); player.speed = WALK_SPD;  // 通常時は鬼より遅い
   npcs = [ makeActor(4.5, 12.5, 'npc'), makeActor(2.5, 10.5, 'npc') ];
   npcs.forEach(n=>n.speed=2.7);
-  oni = makeActor(13.5, 1.5, 'oni'); oni.speed = 3.1;    // 鬼は最速だが僅差
+  oni = makeActor(13.5, 1.5, 'oni'); oni.speed = 3.25;   // 鬼はプレイヤーの通常歩行より速い
   actors = [player, ...npcs, oni];
   gens = [{x:7,y:2},{x:13,y:7},{x:3,y:13}]
          .map(g=>({...g, prog:0, done:false}));
@@ -131,15 +153,18 @@ function reset(){
 /* ============ 入力 ============ */
 const keys = {};
 let acting = false;
+let dashHeld = false;
 window.addEventListener('keydown', e=>{
   const k = e.key.toLowerCase();
   keys[k] = true;
   if((k==='e'||k===' ') && !acting){ acting = true; tryPress(); }
+  if(k==='shift') dashHeld = true;
 });
 window.addEventListener('keyup', e=>{
   const k = e.key.toLowerCase();
   keys[k] = false;
   if(k==='e'||k===' ') acting = false;
+  if(k==='shift') dashHeld = false;
 });
 
 const stick = {active:false, id:null, ox:0, oy:0, dx:0, dy:0};
@@ -175,6 +200,15 @@ const actEnd = ()=>{ acting = false; actBtn.classList.remove('pressed'); };
 actBtn.addEventListener('pointerup', actEnd);
 actBtn.addEventListener('pointercancel', actEnd);
 actBtn.addEventListener('pointerleave', actEnd);
+
+const dashBtn = document.getElementById('dashBtn');
+dashBtn.addEventListener('pointerdown', e=>{
+  dashHeld = true; dashBtn.classList.add('pressed'); e.preventDefault();
+});
+const dashEnd = ()=>{ dashHeld = false; dashBtn.classList.remove('pressed'); };
+dashBtn.addEventListener('pointerup', dashEnd);
+dashBtn.addEventListener('pointercancel', dashEnd);
+dashBtn.addEventListener('pointerleave', dashEnd);
 
 function playerInput(){
   let sx = 0, sy = 0;
@@ -632,10 +666,22 @@ function updateHUD(){
   $('alive').textContent = actors ? actors.filter(a=>a!==oni&&a.alive).length : 3;
   $('gens').textContent = gens ? gens.filter(g=>g.done).length : 0;
 }
+const stamWrap = document.getElementById('stamWrap');
+const stamBar = document.getElementById('stamBar');
+function updateStamina(){
+  if(!player) return;
+  const r = Math.max(0, Math.min(1, player.stam / STAM_MAX));
+  stamBar.style.width = (r*100).toFixed(1) + '%';
+  const low = player.stamLock > 0 || r < 0.25;
+  stamBar.classList.toggle('low', low);
+  dashBtn.classList.toggle('empty', player.stamLock > 0 || player.stam <= 0.05);
+}
 function gameOver(win){
   if(state !== 'play') return;
   state = 'over';
   actBtn.classList.add('hidden');
+  dashBtn.classList.add('hidden');
+  stamWrap.classList.add('hidden');
   setTimeout(()=>{
     $('resultTitle').textContent = win ? '朝ガ来タ' : '捕マッタ';
     $('resultTitle').className = win ? 'win' : '';
@@ -650,12 +696,18 @@ function gameOver(win){
 $('startBtn').onclick = ()=>{
   if(!ac){ try{ ac = new (window.AudioContext||window.webkitAudioContext)(); }catch(e){} }
   $('title').classList.add('hidden');
-  reset(); state = 'play';
+  startPlay();
 };
 $('retryBtn').onclick = ()=>{
   $('result').classList.add('hidden');
-  reset(); state = 'play';
+  startPlay();
 };
+function startPlay(){
+  reset(); state = 'play';
+  dashBtn.classList.remove('hidden');
+  stamWrap.classList.remove('hidden');
+  updateStamina();
+}
 
 /* ============ メインループ ============ */
 window.onerror = (msg, src, line)=>{
@@ -682,7 +734,22 @@ function loop(now){
     if(pNear){ actBtn.textContent = '倒す'; actBtn.classList.remove('hidden'); }
     else actBtn.classList.add('hidden');
 
-    if(ix||iy) move(player, ix, iy, dt);
+    // ダッシュ(スタミナ管理)
+    const moving = !!(ix||iy);
+    const wantDash = dashHeld && moving && player.stamLock <= 0 && player.stam > 0;
+    player.dashing = wantDash;
+    if(wantDash){
+      player.speed = DASH_SPD;
+      player.stam = Math.max(0, player.stam - STAM_DRAIN*dt);
+      if(player.stam <= 0) player.stamLock = STAM_LOCK;   // 使い切ったら硬直
+    }else{
+      player.speed = WALK_SPD;
+      if(player.stamLock > 0) player.stamLock -= dt;
+      else player.stam = Math.min(STAM_MAX, player.stam + STAM_REGEN*dt);
+    }
+    updateStamina();
+
+    if(moving) move(player, ix, iy, dt);
     if(gNear){                       // 近くにいるだけで修理が進む
       player.repairing = true;
       gNear.prog += dt / REPAIR_SEC;
