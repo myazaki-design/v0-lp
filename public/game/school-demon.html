@@ -1,0 +1,711 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>校舎ノ鬼 — モック v2</title>
+<style>
+  :root{
+    --ink:#0a0d0c;
+    --bone:#cfc9b8;
+    --blood:#8e1b1b;
+  }
+  *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent;}
+  html,body{width:100%;height:100%;overflow:hidden;background:var(--ink);
+    font-family:"Hiragino Mincho ProN","Yu Mincho","Noto Serif JP",serif;color:var(--bone);}
+  #game{position:fixed;inset:0;display:block;touch-action:none;}
+  #hud{position:fixed;top:0;left:0;right:0;display:flex;justify-content:space-between;
+    padding:12px 16px;pointer-events:none;font-size:14px;letter-spacing:.15em;
+    text-shadow:0 0 6px #000;}
+  #hud b{font-size:20px;font-weight:600;}
+  #actBtn{position:fixed;right:22px;bottom:30px;width:78px;height:78px;border-radius:50%;
+    display:flex;align-items:center;justify-content:center;font-size:16px;letter-spacing:.1em;
+    color:var(--bone);background:rgba(22,28,25,.8);border:1px solid rgba(207,201,184,.5);
+    user-select:none;-webkit-user-select:none;touch-action:none;}
+  #actBtn.pressed{background:rgba(142,27,27,.5);}
+  .overlay{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;
+    justify-content:center;gap:18px;background:rgba(4,6,6,.9);text-align:center;padding:24px;}
+  .overlay h1{font-size:34px;letter-spacing:.35em;font-weight:600;
+    text-shadow:0 0 18px rgba(142,27,27,.55);}
+  .overlay p{font-size:13px;line-height:2;opacity:.75;letter-spacing:.1em;}
+  .overlay button{margin-top:8px;padding:12px 40px;font-size:15px;letter-spacing:.3em;
+    font-family:inherit;color:var(--bone);background:transparent;
+    border:1px solid rgba(207,201,184,.5);cursor:pointer;}
+  .overlay button:active{background:rgba(207,201,184,.15);}
+  .hidden{display:none!important;}
+  #result h1.win{text-shadow:0 0 18px rgba(120,160,130,.6);}
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="hud">
+  <div>生存者 <b id="alive">3</b></div>
+  <div>発電機 <b id="gens">0</b> / 2</div>
+</div>
+<div id="actBtn" class="hidden">修理</div>
+
+<div id="title" class="overlay">
+  <h1>校舎ノ鬼</h1>
+  <p>深夜の校舎に、鬼が出る。<br>
+     発電機を二台動かせば、夜は明ける。<br><br>
+     移動 — 画面をなぞる / WASD<br>
+     発電機 — そばに立てば修理が進む<br>
+     ボタン — 板を倒して道を塞ぐ(Eキー)<br><br>
+     鬼はあなたより速い。<br>
+     板で道を塞ぎ、時間を稼げ。</p>
+  <button id="startBtn">はじめる</button>
+</div>
+
+<div id="result" class="overlay hidden">
+  <h1 id="resultTitle"></h1>
+  <p id="resultText"></p>
+  <button id="retryBtn">もう一度</button>
+</div>
+
+<script>
+(()=>{
+/* ============ 基本設定 ============ */
+const TILE_W = 64, TILE_H = 40, HALF_W = 32, HALF_H = 20;
+const WALL_H = 26;
+const GENS_NEED = 2;      // 勝利に必要な発電機
+const REPAIR_SEC = 6;     // プレイヤー1人での修理秒数
+const BREAK_SEC = 1.8;    // 鬼が板を壊す時間
+
+const MAP = [
+"################",
+"#..............#",
+"#..##....##....#",
+"#..##....##..#.#",
+"#............#.#",
+"#....#.........#",
+"#....#..###....#",
+"#.......#......#",
+"#..##...#...##.#",
+"#..............#",
+"#.....##.......#",
+"#.###.##...###.#",
+"#.#........###.#",
+"#....##........#",
+"#..............#",
+"################"];
+const MW = MAP[0].length, MH = MAP.length;
+const solid = (x,y)=> x<0||y<0||x>=MW||y>=MH || MAP[y][x] === '#';
+
+const cv = document.getElementById('game');
+const ctx = cv.getContext('2d');
+let W=0,H=0,DPR=1;
+function resize(){
+  DPR = Math.min(window.devicePixelRatio||1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  cv.width = W*DPR; cv.height = H*DPR;
+  cv.style.width = W+'px'; cv.style.height = H+'px';
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+}
+window.addEventListener('resize', resize); resize();
+
+/* ============ 状態 ============ */
+let state = 'title';
+let shake = 0;
+
+function makeActor(gx,gy,kind){
+  return {gx, gy, kind, alive:true, speed:0,
+          path:[], repath:0, wanderT:0, wx:0, wy:0,
+          bob:Math.random()*6, stun:0, breaking:null, breakT:0,
+          repairing:false};
+}
+let player, npcs, oni, actors, gens, pallets;
+
+function reset(){
+  player = makeActor(2.5, 13.5, 'player'); player.speed = 3.3;  // 鬼(3.1)より速い
+  npcs = [ makeActor(4.5, 12.5, 'npc'), makeActor(2.5, 10.5, 'npc') ];
+  npcs.forEach(n=>n.speed=2.7);
+  oni = makeActor(13.5, 1.5, 'oni'); oni.speed = 3.1;    // 鬼は最速だが僅差
+  actors = [player, ...npcs, oni];
+  gens = [{x:7,y:2},{x:13,y:7},{x:3,y:13}]
+         .map(g=>({...g, prog:0, done:false}));
+  pallets = [[5,4],[7,7],[12,10],[4,12],[10,13]]
+         .map(p=>({x:p[0], y:p[1], state:'stand', shake:0}));
+  updateHUD();
+}
+
+/* ============ 入力 ============ */
+const keys = {};
+let acting = false;
+window.addEventListener('keydown', e=>{
+  const k = e.key.toLowerCase();
+  keys[k] = true;
+  if((k==='e'||k===' ') && !acting){ acting = true; tryPress(); }
+});
+window.addEventListener('keyup', e=>{
+  const k = e.key.toLowerCase();
+  keys[k] = false;
+  if(k==='e'||k===' ') acting = false;
+});
+
+const stick = {active:false, id:null, ox:0, oy:0, dx:0, dy:0};
+cv.addEventListener('touchstart', e=>{
+  const t = e.changedTouches[0];
+  stick.active = true; stick.id = t.identifier;
+  stick.ox = t.clientX; stick.oy = t.clientY; stick.dx = stick.dy = 0;
+  e.preventDefault();
+},{passive:false});
+cv.addEventListener('touchmove', e=>{
+  for(const t of e.changedTouches){
+    if(t.identifier !== stick.id) continue;
+    let dx = t.clientX - stick.ox, dy = t.clientY - stick.oy;
+    const len = Math.hypot(dx,dy), max = 52;
+    if(len > max){ dx = dx/len*max; dy = dy/len*max; }
+    stick.dx = dx; stick.dy = dy;
+  }
+  e.preventDefault();
+},{passive:false});
+const stickEnd = e=>{
+  for(const t of e.changedTouches)
+    if(t.identifier === stick.id){ stick.active=false; stick.dx=stick.dy=0; }
+};
+cv.addEventListener('touchend', stickEnd);
+cv.addEventListener('touchcancel', stickEnd);
+
+const actBtn = document.getElementById('actBtn');
+actBtn.addEventListener('pointerdown', e=>{
+  acting = true; actBtn.classList.add('pressed'); tryPress();
+  e.preventDefault();
+});
+const actEnd = ()=>{ acting = false; actBtn.classList.remove('pressed'); };
+actBtn.addEventListener('pointerup', actEnd);
+actBtn.addEventListener('pointercancel', actEnd);
+actBtn.addEventListener('pointerleave', actEnd);
+
+function playerInput(){
+  let sx = 0, sy = 0;
+  if(keys['w']||keys['arrowup'])    sy -= 1;
+  if(keys['s']||keys['arrowdown'])  sy += 1;
+  if(keys['a']||keys['arrowleft'])  sx -= 1;
+  if(keys['d']||keys['arrowright']) sx += 1;
+  if(stick.active){ sx = stick.dx/52; sy = stick.dy/52; }
+  const r = HALF_H / HALF_W;
+  let gx = sx*r + sy, gy = -sx*r + sy;
+  const len = Math.hypot(gx,gy);
+  if(len > 1){ gx/=len; gy/=len; }
+  return [gx, gy];
+}
+
+/* ============ 移動・衝突 ============ */
+const R = 0.27;
+function palletDownAt(x,y){
+  return pallets && pallets.some(p=>p.state==='down' && p.x===x && p.y===y);
+}
+function blocked(x,y){ return solid(x,y) || palletDownAt(x,y); }
+function walkable(gx,gy){
+  return !blocked(Math.floor(gx-R),Math.floor(gy-R)) &&
+         !blocked(Math.floor(gx+R),Math.floor(gy-R)) &&
+         !blocked(Math.floor(gx-R),Math.floor(gy+R)) &&
+         !blocked(Math.floor(gx+R),Math.floor(gy+R));
+}
+function move(a, dx, dy, dt){
+  const step = a.speed*dt;
+  const nx = a.gx + dx*step, ny = a.gy + dy*step;
+  if(walkable(nx, a.gy)) a.gx = nx;
+  if(walkable(a.gx, ny)) a.gy = ny;
+  if(dx||dy) a.bob += dt*10;
+}
+
+/* ============ 経路探索 ============ */
+function bfsPath(sx,sy,tx,ty, throughPallets){
+  const key = (x,y)=> y*MW+x;
+  const prev = new Map(); const q = [[sx,sy]];
+  prev.set(key(sx,sy), -1);
+  while(q.length){
+    const [x,y] = q.shift();
+    if(x===tx && y===ty){
+      const path = [];
+      let k = key(x,y);
+      while(k !== -1){ path.unshift([k%MW, Math.floor(k/MW)]); k = prev.get(k); }
+      return path;
+    }
+    for(const [dx,dy] of [[1,0],[-1,0],[0,1],[0,-1]]){
+      const nx=x+dx, ny=y+dy;
+      if(solid(nx,ny) || prev.has(key(nx,ny))) continue;
+      if(!throughPallets && palletDownAt(nx,ny)) continue;
+      prev.set(key(nx,ny), key(x,y));
+      q.push([nx,ny]);
+    }
+  }
+  return [];
+}
+function followPath(a, dt){
+  if(!a.path.length) return false;
+  const tx = a.path[0][0]+0.5, ty = a.path[0][1]+0.5;
+  if(Math.hypot(tx-a.gx, ty-a.gy) < 0.15){ a.path.shift(); return followPath(a, dt); }
+  const dx = tx-a.gx, dy = ty-a.gy, l = Math.hypot(dx,dy);
+  move(a, dx/l, dy/l, dt);
+  return true;
+}
+
+/* ============ 鬼AI ============ */
+function nearestSurvivor(){
+  let best=null, bd=1e9;
+  for(const a of actors){
+    if(a===oni || !a.alive) continue;
+    const d = Math.hypot(a.gx-oni.gx, a.gy-oni.gy);
+    if(d < bd){ bd = d; best = a; }
+  }
+  return [best, bd];
+}
+function updateOni(dt){
+  if(oni.stun > 0){ oni.stun -= dt; return; }
+
+  // 板の破壊中
+  if(oni.breaking){
+    oni.breakT -= dt;
+    oni.breaking.shake = 3;
+    if(oni.breakT <= 0){
+      oni.breaking.state = 'gone';
+      oni.breaking = null;
+      oni.repath = 0;
+    }
+    return;
+  }
+  // 目の前に倒れた板があれば壊す
+  for(const p of pallets){
+    if(p.state !== 'down') continue;
+    if(Math.hypot(p.x+0.5-oni.gx, p.y+0.5-oni.gy) < 0.95){
+      oni.breaking = p; oni.breakT = BREAK_SEC;
+      return;
+    }
+  }
+
+  const [target, dist] = nearestSurvivor();
+  if(!target) return;
+  oni.repath -= dt;
+  if(oni.repath <= 0){
+    oni.path = bfsPath(Math.floor(oni.gx),Math.floor(oni.gy),
+                       Math.floor(target.gx),Math.floor(target.gy), true);
+    oni.path.shift();
+    oni.repath = 0.5;   // 反応をやや鈍く
+  }
+  if(dist < 1.6){
+    const dx = target.gx-oni.gx, dy = target.gy-oni.gy, l = Math.hypot(dx,dy);
+    if(l > 0.01) move(oni, dx/l, dy/l, dt);
+  }else followPath(oni, dt);
+
+  // 捕獲判定
+  for(const a of actors){
+    if(a===oni || !a.alive) continue;
+    if(Math.hypot(a.gx-oni.gx, a.gy-oni.gy) < 0.5){
+      a.alive = false; shake = 0.5;
+      oni.stun = 1.6;              // 捕獲後の硬直(連続捕獲を防ぐ)
+      oni.repath = 0;
+      updateHUD();
+      if(a===player) gameOver(false);
+    }
+  }
+}
+
+/* ============ 逃げNPCのAI ============ */
+function nearestUndoneGen(a){
+  let best=null, bd=1e9;
+  for(const g of gens){
+    if(g.done) continue;
+    const d = Math.hypot(g.x+0.5-a.gx, g.y+0.5-a.gy);
+    if(d < bd){ bd = d; best = g; }
+  }
+  return best;
+}
+function updateNPC(a, dt){
+  a.repairing = false;
+  const dOni = Math.hypot(a.gx-oni.gx, a.gy-oni.gy);
+  if(dOni < 5.5){
+    // 逃走: 進めて鬼から最も遠ざかる向きへ
+    let best = null, bs = -1e9;
+    for(let i=0;i<8;i++){
+      const ang = i*Math.PI/4;
+      const dx = Math.cos(ang), dy = Math.sin(ang);
+      const px = a.gx + dx*0.6, py = a.gy + dy*0.6;
+      if(!walkable(px,py)) continue;
+      const s = Math.hypot(px-oni.gx, py-oni.gy) + Math.random()*0.2;
+      if(s > bs){ bs = s; best = [dx,dy]; }
+    }
+    if(best) move(a, best[0], best[1], dt);
+    a.path.length = 0;
+    return;
+  }
+  // 平常時: 発電機へ向かい修理する
+  const g = nearestUndoneGen(a);
+  if(!g){
+    a.wanderT -= dt;
+    if(a.wanderT <= 0){
+      const ang = Math.random()*Math.PI*2;
+      a.wx = Math.cos(ang); a.wy = Math.sin(ang);
+      a.wanderT = 1.5 + Math.random()*2;
+    }
+    if(walkable(a.gx + a.wx*0.4, a.gy + a.wy*0.4))
+      move(a, a.wx*0.55, a.wy*0.55, dt);
+    else a.wanderT = 0;
+    return;
+  }
+  const d = Math.hypot(g.x+0.5-a.gx, g.y+0.5-a.gy);
+  if(d < 1.15){
+    a.repairing = true;
+    g.prog += dt / (REPAIR_SEC + 1);   // NPCは少しだけ遅い
+  }else{
+    a.repath -= dt;
+    if(a.repath <= 0){
+      a.path = bfsPath(Math.floor(a.gx),Math.floor(a.gy), g.x, g.y, false);
+      a.path.shift();
+      a.repath = 1.0;
+    }
+    followPath(a, dt);
+  }
+}
+
+/* ============ プレイヤーのアクション ============ */
+function nearestGenTo(a){
+  for(const g of gens)
+    if(!g.done && Math.hypot(g.x+0.5-a.gx, g.y+0.5-a.gy) < 1.15) return g;
+  return null;
+}
+function nearestStandingPallet(a){
+  for(const p of pallets)
+    if(p.state==='stand' && Math.hypot(p.x+0.5-a.gx, p.y+0.5-a.gy) < 1.05) return p;
+  return null;
+}
+function tryPress(){
+  if(state !== 'play') return;
+  const p = nearestStandingPallet(player);
+  if(p){
+    // タイル上に誰かいる間は倒せない
+    for(const a of actors)
+      if(a.alive && Math.hypot(a.gx-(p.x+0.5), a.gy-(p.y+0.5)) < 0.5) return;
+    p.state = 'down';
+    oni.repath = 0;   // 鬼に経路を引き直させる
+  }
+}
+
+/* ============ 心音(WebAudio) ============ */
+let ac = null, beatAt = 0;
+function thump(strong){
+  if(!ac) return;
+  const t = ac.currentTime;
+  const o = ac.createOscillator(), g = ac.createGain();
+  o.type = 'sine'; o.frequency.setValueAtTime(strong?58:50, t);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(strong?0.5:0.3, t+0.015);
+  g.gain.exponentialRampToValueAtTime(0.0001, t+0.22);
+  o.connect(g).connect(ac.destination);
+  o.start(t); o.stop(t+0.25);
+}
+function heartbeat(dt){
+  const d = Math.hypot(player.gx-oni.gx, player.gy-oni.gy);
+  if(d > 7.5) return;
+  beatAt -= dt;
+  if(beatAt <= 0){
+    thump(d < 3.5);
+    beatAt = 0.28 + d*0.11;
+  }
+}
+
+/* ============ 描画 ============ */
+const proj = (gx,gy)=> [(gx-gy)*HALF_W, (gx+gy)*HALF_H];
+
+function drawFloor(camX,camY){
+  for(let y=0;y<MH;y++) for(let x=0;x<MW;x++){
+    if(MAP[y][x] !== '.') continue;
+    const [sx,sy] = proj(x+0.5, y+0.5);
+    const px = sx-camX, py = sy-camY;
+    if(px<-80||px>W+80||py<-80||py>H+80) continue;
+    ctx.beginPath();
+    ctx.moveTo(px, py-HALF_H); ctx.lineTo(px+HALF_W, py);
+    ctx.lineTo(px, py+HALF_H); ctx.lineTo(px-HALF_W, py);
+    ctx.closePath();
+    const n = ((x*73 + y*151) % 7) / 7;
+    ctx.fillStyle = `rgb(${30+n*8},${36+n*8},${32+n*6})`;
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(10,13,12,.55)';
+    ctx.stroke();
+  }
+}
+
+function drawWall(x,y,camX,camY){
+  const [sx,sy] = proj(x+0.5, y+0.5);
+  const px = sx-camX, py = sy-camY;
+  if(px<-100||px>W+100||py<-140||py>H+100) return;
+  const h = WALL_H;
+  ctx.fillStyle = '#171f1b';
+  ctx.beginPath();
+  ctx.moveTo(px-HALF_W, py); ctx.lineTo(px, py+HALF_H);
+  ctx.lineTo(px, py+HALF_H-h); ctx.lineTo(px-HALF_W, py-h);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#0f1512';
+  ctx.beginPath();
+  ctx.moveTo(px+HALF_W, py); ctx.lineTo(px, py+HALF_H);
+  ctx.lineTo(px, py+HALF_H-h); ctx.lineTo(px+HALF_W, py-h);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#232e28';
+  ctx.beginPath();
+  ctx.moveTo(px, py-HALF_H-h); ctx.lineTo(px+HALF_W, py-h);
+  ctx.lineTo(px, py+HALF_H-h); ctx.lineTo(px-HALF_W, py-h);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = 'rgba(6,9,8,.7)'; ctx.stroke();
+}
+
+function drawGen(g,camX,camY,t){
+  const [sx,sy] = proj(g.x+0.5, g.y+0.5);
+  const px = sx-camX, py = sy-camY;
+  // 本体(小さな機械)
+  const h = 16, w = 13;
+  ctx.fillStyle = g.done ? '#3b4a42' : '#2a3630';
+  ctx.fillRect(px-w, py-h, w*2, h);
+  ctx.fillStyle = '#1c2622';
+  ctx.beginPath();
+  ctx.moveTo(px-w, py-h); ctx.lineTo(px, py-h-6);
+  ctx.lineTo(px+w, py-h); ctx.closePath(); ctx.fill();
+  // ランプ
+  ctx.save();
+  if(g.done){
+    ctx.shadowColor = '#ffd76a'; ctx.shadowBlur = 12;
+    ctx.fillStyle = '#ffd76a';
+  }else{
+    ctx.fillStyle = g.prog > 0 ? '#7a6a3a' : '#3a3f3a';
+  }
+  ctx.beginPath(); ctx.arc(px, py-h+5, 2.5, 0, Math.PI*2); ctx.fill();
+  ctx.restore();
+  // 進捗バー
+  if(!g.done && g.prog > 0){
+    ctx.fillStyle = 'rgba(10,13,12,.8)';
+    ctx.fillRect(px-14, py-h-14, 28, 4);
+    ctx.fillStyle = '#cfc9b8';
+    ctx.fillRect(px-14, py-h-14, 28*Math.min(1,g.prog), 4);
+  }
+}
+
+function drawPallet(p,camX,camY){
+  const [sx,sy] = proj(p.x+0.5, p.y+0.5);
+  let px = sx-camX, py = sy-camY;
+  if(p.shake > 0){ px += (Math.random()-0.5)*p.shake*2; p.shake = Math.max(0, p.shake-0.2); }
+  ctx.fillStyle = '#5d4a30';
+  if(p.state === 'stand'){
+    // 立て掛けた板(2枚)
+    ctx.fillRect(px-9, py-22, 6, 22);
+    ctx.fillRect(px+3, py-20, 6, 20);
+    ctx.strokeStyle = 'rgba(10,13,12,.6)';
+    ctx.strokeRect(px-9, py-22, 6, 22);
+    ctx.strokeRect(px+3, py-20, 6, 20);
+  }else if(p.state === 'down'){
+    // 倒れて通路を塞ぐ板
+    ctx.beginPath();
+    ctx.moveTo(px, py-HALF_H+6); ctx.lineTo(px+HALF_W-8, py);
+    ctx.lineTo(px, py+HALF_H-6); ctx.lineTo(px-HALF_W+8, py);
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = '#3d3020'; ctx.stroke();
+    ctx.strokeStyle = 'rgba(10,13,12,.5)';
+    ctx.beginPath(); ctx.moveTo(px-HALF_W+14, py-3); ctx.lineTo(px+HALF_W-14, py-3); ctx.stroke();
+  }
+}
+
+function drawActor(a,camX,camY,t){
+  const [sx,sy] = proj(a.gx, a.gy);
+  const px = sx-camX, py = sy-camY;
+  const bob = Math.sin(a.bob)*1.5;
+  ctx.fillStyle = 'rgba(0,0,0,.45)';
+  ctx.beginPath(); ctx.ellipse(px, py, 11, 5, 0, 0, Math.PI*2); ctx.fill();
+
+  if(a.kind === 'oni'){
+    const sway = Math.sin(t*2.2)*1.5;
+    ctx.fillStyle = '#120a0d';
+    ctx.beginPath();
+    ctx.moveTo(px-9, py);
+    ctx.quadraticCurveTo(px-11+sway, py-22, px, py-34+sway*0.5);
+    ctx.quadraticCurveTo(px+11+sway, py-22, px+9, py);
+    ctx.closePath(); ctx.fill();
+    ctx.save();
+    ctx.shadowColor = '#ff2020'; ctx.shadowBlur = 9;
+    ctx.fillStyle = '#ff3b3b';
+    const ey = py-25+sway*0.5;
+    ctx.beginPath(); ctx.arc(px-3.5, ey, 1.8, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(px+3.5, ey, 1.8, 0, Math.PI*2); ctx.fill();
+    ctx.restore();
+  }else{
+    const isP = a.kind === 'player';
+    const body = isP ? '#8ea6b8' : '#a89a7c';
+    const head = isP ? '#d8cbb4' : '#cbbfa6';
+    ctx.fillStyle = body;
+    const bx = px-5.5, by = py-16+bob, bw = 11, bh = 15, br = 4;
+    ctx.beginPath();
+    ctx.moveTo(bx+br, by);
+    ctx.lineTo(bx+bw-br, by); ctx.arcTo(bx+bw, by, bx+bw, by+br, br);
+    ctx.lineTo(bx+bw, by+bh-br); ctx.arcTo(bx+bw, by+bh, bx+bw-br, by+bh, br);
+    ctx.lineTo(bx+br, by+bh); ctx.arcTo(bx, by+bh, bx, by+bh-br, br);
+    ctx.lineTo(bx, by+br); ctx.arcTo(bx, by, bx+br, by, br);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = head;
+    ctx.beginPath(); ctx.arc(px, py-21+bob, 5, 0, Math.PI*2); ctx.fill();
+    if(isP){
+      ctx.save();
+      ctx.shadowColor = '#ffd28a'; ctx.shadowBlur = 8;
+      ctx.fillStyle = '#ffd28a';
+      ctx.beginPath(); ctx.arc(px+7, py-10+bob, 2, 0, Math.PI*2); ctx.fill();
+      ctx.restore();
+    }
+    // 修理中の火花
+    if(a.repairing && Math.random() < 0.3){
+      ctx.fillStyle = '#ffd76a';
+      ctx.fillRect(px+4+Math.random()*6, py-14+Math.random()*8, 2, 2);
+    }
+  }
+}
+
+function render(t){
+  ctx.fillStyle = '#05080a';
+  ctx.fillRect(0,0,W,H);
+  const [pcx,pcy] = proj(player.gx, player.gy);
+  let camX = pcx - W/2, camY = pcy - H/2 - 20;
+  if(shake > 0){
+    camX += (Math.random()-0.5)*shake*24;
+    camY += (Math.random()-0.5)*shake*24;
+  }
+
+  drawFloor(camX,camY);
+
+  const items = [];
+  for(let y=0;y<MH;y++) for(let x=0;x<MW;x++)
+    if(MAP[y][x]==='#') items.push({d:x+y+1, wall:[x,y]});
+  for(const g of gens)   items.push({d:g.x+g.y+1, gen:g});
+  for(const p of pallets)
+    if(p.state!=='gone') items.push({d:p.x+p.y+(p.state==='down'?0.4:1), pallet:p});
+  for(const a of actors)
+    if(a.alive) items.push({d:a.gx+a.gy, actor:a});
+  items.sort((p,q)=>p.d-q.d);
+  for(const it of items){
+    if(it.wall)        drawWall(it.wall[0],it.wall[1],camX,camY);
+    else if(it.gen)    drawGen(it.gen,camX,camY,t);
+    else if(it.pallet) drawPallet(it.pallet,camX,camY);
+    else               drawActor(it.actor,camX,camY,t);
+  }
+
+  // 闇
+  const flicker = Math.sin(t*9)*6 + Math.sin(t*23)*3;
+  const pr = 235 + flicker;
+  const g = ctx.createRadialGradient(W/2, H/2-20, pr*0.45, W/2, H/2-20, pr*1.7);
+  g.addColorStop(0, 'rgba(3,5,6,0)');
+  g.addColorStop(0.6, 'rgba(3,5,6,.82)');
+  g.addColorStop(1, 'rgba(3,5,6,.985)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0,0,W,H);
+
+  // 起動済み発電機の灯りは闇を貫いて見える(目印)
+  for(const gen of gens){
+    if(!gen.done) continue;
+    const [gx,gy] = proj(gen.x+0.5, gen.y+0.5);
+    const px = gx-camX, py = gy-camY-16;
+    if(px<-60||px>W+60||py<-60||py>H+60) continue;
+    const lg = ctx.createRadialGradient(px,py,0,px,py,34);
+    lg.addColorStop(0,'rgba(255,215,106,.5)');
+    lg.addColorStop(1,'rgba(255,215,106,0)');
+    ctx.fillStyle = lg;
+    ctx.fillRect(px-34,py-34,68,68);
+  }
+
+  // 鬼が近いと滲む赤
+  const d = Math.hypot(player.gx-oni.gx, player.gy-oni.gy);
+  if(d < 6 && player.alive){
+    const a = (1 - d/6) * (0.35 + 0.2*Math.sin(t*8));
+    const rg = ctx.createRadialGradient(W/2,H/2, Math.min(W,H)*0.25, W/2,H/2, Math.max(W,H)*0.7);
+    rg.addColorStop(0,'rgba(142,27,27,0)');
+    rg.addColorStop(1,`rgba(142,27,27,${Math.max(0,a)})`);
+    ctx.fillStyle = rg;
+    ctx.fillRect(0,0,W,H);
+  }
+
+  if(stick.active){
+    ctx.strokeStyle = 'rgba(207,201,184,.35)';
+    ctx.beginPath(); ctx.arc(stick.ox, stick.oy, 52, 0, Math.PI*2); ctx.stroke();
+    ctx.fillStyle = 'rgba(207,201,184,.4)';
+    ctx.beginPath(); ctx.arc(stick.ox+stick.dx, stick.oy+stick.dy, 20, 0, Math.PI*2); ctx.fill();
+  }
+}
+
+/* ============ HUD・進行 ============ */
+const $ = id => document.getElementById(id);
+function updateHUD(){
+  $('alive').textContent = actors ? actors.filter(a=>a!==oni&&a.alive).length : 3;
+  $('gens').textContent = gens ? gens.filter(g=>g.done).length : 0;
+}
+function gameOver(win){
+  if(state !== 'play') return;
+  state = 'over';
+  actBtn.classList.add('hidden');
+  setTimeout(()=>{
+    $('resultTitle').textContent = win ? '朝ガ来タ' : '捕マッタ';
+    $('resultTitle').className = win ? 'win' : '';
+    const left = actors.filter(a=>a!==oni&&a.alive).length;
+    $('resultText').textContent = win
+      ? `発電機の唸りが夜を裂いた。生存者 ${left} 名。`
+      : 'あなたの足音は、そこで途絶えた。';
+    $('result').classList.remove('hidden');
+  }, win?400:900);
+}
+
+$('startBtn').onclick = ()=>{
+  if(!ac){ try{ ac = new (window.AudioContext||window.webkitAudioContext)(); }catch(e){} }
+  $('title').classList.add('hidden');
+  reset(); state = 'play';
+};
+$('retryBtn').onclick = ()=>{
+  $('result').classList.add('hidden');
+  reset(); state = 'play';
+};
+
+/* ============ メインループ ============ */
+window.onerror = (msg, src, line)=>{
+  const d = document.createElement('div');
+  d.style.cssText = 'position:fixed;bottom:0;left:0;right:0;background:#400;color:#fff;font-size:11px;padding:6px;z-index:99;font-family:monospace;';
+  d.textContent = 'Error: ' + msg + ' (line ' + line + ')';
+  document.body.appendChild(d);
+};
+reset();
+let last = performance.now();
+function loop(now){
+  const dt = Math.min((now-last)/1000, 0.05);
+  last = now;
+  const t = now/1000;
+
+  if(state === 'play'){
+    // プレイヤー: 移動 or 修理
+    player.repairing = false;
+    const [ix,iy] = playerInput();
+    const gNear = nearestGenTo(player);
+    const pNear = nearestStandingPallet(player);
+
+    // アクションボタンは板専用
+    if(pNear){ actBtn.textContent = '倒す'; actBtn.classList.remove('hidden'); }
+    else actBtn.classList.add('hidden');
+
+    if(ix||iy) move(player, ix, iy, dt);
+    if(gNear){                       // 近くにいるだけで修理が進む
+      player.repairing = true;
+      gNear.prog += dt / REPAIR_SEC;
+    }
+
+    for(const n of npcs) if(n.alive) updateNPC(n, dt);
+    updateOni(dt);
+    heartbeat(dt);
+
+    // 発電機の完了チェック
+    let doneCount = 0;
+    for(const g of gens){
+      if(!g.done && g.prog >= 1){ g.done = true; updateHUD(); }
+      if(g.done) doneCount++;
+    }
+    if(doneCount >= GENS_NEED && player.alive) gameOver(true);
+  }
+  shake = Math.max(0, shake - dt);
+  render(t);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
