@@ -637,6 +637,7 @@ function hit(a){
   a.hp--;
   a.iframe = IFRAME_SEC;
   shake = 0.5;
+  if(a === player || a.fl === player.fl) sfxHurt();
   if(a.hp <= 0){
     a.alive = false;
     updateHUD();
@@ -703,7 +704,10 @@ function updateOni(dt){
   if(oni.breaking){
     oni.breakT -= dt;
     oni.breaking.shake = 3;
-    if(oni.breakT <= 0){ oni.breaking.state='gone'; oni.breaking=null; oni.repath=0; }
+    if(oni.breakT <= 0){
+      oni.breaking.state='gone'; oni.breaking=null; oni.repath=0;
+      if(oni.fl === player.fl) sfxBreak();
+    }
     return;
   }
   for(const p of pallets){
@@ -861,6 +865,7 @@ function tryPress(){
       if(a.alive && a.fl===p.fl && Math.hypot(a.gx-(p.x+0.5), a.gy-(p.y+0.5)) < 0.55) return;
     p.state = 'down';
     emitNoise(player.fl, p.x+0.5, p.y+0.5, 9);   // 板を倒す大きな音
+    sfxPallet();
     oni.repath = 0;
   }
 }
@@ -890,10 +895,109 @@ function updateBlood(dt){
   }
 }
 
-/* ============ 音 ============ */
+/* ============ 音(WebAudioで合成) ============ */
 let ac = null, beatAt = 0, muted = false;
+let master = null, noiseBuf = null, drone = null, stepT = 0, sparkT = 0;
+
+function initAudio(){
+  if(ac) return;
+  try{ ac = new (window.AudioContext||window.webkitAudioContext)(); }catch(e){ return; }
+  master = ac.createGain();
+  master.gain.value = muted ? 0 : 0.85;
+  master.connect(ac.destination);
+  const len = (ac.sampleRate*2)|0;
+  noiseBuf = ac.createBuffer(1, len, ac.sampleRate);
+  const d = noiseBuf.getChannelData(0);
+  for(let i=0;i<len;i++) d[i] = Math.random()*2-1;
+  startDrone();
+}
+function setMuted(m){
+  muted = m;
+  if(master) master.gain.setTargetAtTime(m ? 0 : 0.85, ac.currentTime, 0.05);
+}
+function duck(on){
+  if(master && !muted) master.gain.setTargetAtTime(on ? 0.12 : 0.85, ac.currentTime, 0.08);
+}
+
+/* --- 低いドローン(BGM)。鬼の警戒度で緊張が増す --- */
+function startDrone(){
+  const g = ac.createGain(); g.gain.value = 0.0001; g.connect(master);
+  const f = ac.createBiquadFilter(); f.type='lowpass'; f.frequency.value=210; f.Q.value=3.2;
+  f.connect(g);
+  const mk = (type,freq,amt)=>{
+    const o = ac.createOscillator(), og = ac.createGain();
+    o.type = type; o.frequency.value = freq; og.gain.value = amt;
+    o.connect(og).connect(f); o.start(); return o;
+  };
+  mk('sawtooth', 55, 0.20);      // A1
+  mk('sawtooth', 55.35, 0.16);   // わずかにずらして唸りを出す
+  mk('sine',     82.4, 0.13);    // 完全五度
+  // ゆっくり呼吸するフィルタ
+  const lfo = ac.createOscillator(), lg = ac.createGain();
+  lfo.type='sine'; lfo.frequency.value=0.075; lg.gain.value=85;
+  lfo.connect(lg).connect(f.frequency); lfo.start();
+  // 緊張時だけ鳴る不協和なきしみ
+  const sh = ac.createGain(); sh.gain.value = 0.0001; sh.connect(master);
+  const shf = ac.createBiquadFilter(); shf.type='bandpass'; shf.frequency.value=1450; shf.Q.value=3.2;
+  shf.connect(sh);
+  // 増四度(三全音)を重ねて不穏さを出す
+  const s1 = ac.createOscillator(); s1.type='sawtooth'; s1.frequency.value=233;
+  const s2 = ac.createOscillator(); s2.type='sawtooth'; s2.frequency.value=329.6;
+  const sg1 = ac.createGain(); sg1.gain.value=0.5;
+  const sg2 = ac.createGain(); sg2.gain.value=0.42;
+  s1.connect(sg1).connect(shf); s2.connect(sg2).connect(shf);
+  s1.start(); s2.start();
+  // 追跡時に脈打つ低音
+  const pl = ac.createGain(); pl.gain.value = 0.0001; pl.connect(master);
+  const po = ac.createOscillator(); po.type='sine'; po.frequency.value=41;
+  const pog = ac.createGain(); pog.gain.value=0.9;
+  po.connect(pog).connect(pl); po.start();
+  const plfo = ac.createOscillator(), plg = ac.createGain();
+  plfo.type='sine'; plfo.frequency.value=1.9; plg.gain.value=0.85;
+  plfo.connect(plg).connect(pog.gain); plfo.start();
+  g.gain.setTargetAtTime(0.9, ac.currentTime, 2.2);
+  drone = {g, f, sh, pl};
+}
+function setTension(v){          // v: 0..1
+  if(!ac || !drone) return;
+  const t = ac.currentTime;
+  drone.f.frequency.setTargetAtTime(200 + v*980, t, 0.6);
+  drone.g.gain.setTargetAtTime(0.9 + v*0.5, t, 0.6);
+  drone.sh.gain.setTargetAtTime(0.0001 + v*v*0.34, t, 0.5);
+  drone.pl.gain.setTargetAtTime(0.0001 + Math.max(0, v-0.45)*0.5, t, 0.4);
+}
+
+/* --- 部品 --- */
+function noiseHit(dur, type, freq, q, vol, when){
+  if(!ac || !noiseBuf) return;
+  const t = (when||ac.currentTime);
+  const s = ac.createBufferSource(); s.buffer = noiseBuf;
+  s.playbackRate.value = 0.8 + Math.random()*0.5;
+  const f = ac.createBiquadFilter(); f.type = type; f.frequency.value = freq; if(q) f.Q.value = q;
+  const g = ac.createGain();
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(vol, t+0.008);
+  g.gain.exponentialRampToValueAtTime(0.0001, t+dur);
+  s.connect(f).connect(g).connect(master);
+  s.start(t); s.stop(t+dur+0.02);
+}
+function tone(type, f0, f1, dur, vol, when){
+  if(!ac) return;
+  const t = (when||ac.currentTime);
+  const o = ac.createOscillator(), g = ac.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(f0, t);
+  if(f1 && f1 !== f0) o.frequency.exponentialRampToValueAtTime(Math.max(1,f1), t+dur);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(vol, t+0.012);
+  g.gain.exponentialRampToValueAtTime(0.0001, t+dur);
+  o.connect(g).connect(master);
+  o.start(t); o.stop(t+dur+0.02);
+}
+
+/* --- 効果音 --- */
 function growl(){
-  if(!ac || muted) return;
+  if(!ac) return;
   const t = ac.currentTime;
   const o = ac.createOscillator(), g = ac.createGain(), f = ac.createBiquadFilter();
   o.type = 'sawtooth';
@@ -901,21 +1005,71 @@ function growl(){
   o.frequency.exponentialRampToValueAtTime(46, t+0.55);
   f.type = 'lowpass'; f.frequency.value = 430;
   g.gain.setValueAtTime(0.0001, t);
-  g.gain.exponentialRampToValueAtTime(0.34, t+0.05);
+  g.gain.exponentialRampToValueAtTime(0.4, t+0.05);
   g.gain.exponentialRampToValueAtTime(0.0001, t+0.72);
-  o.connect(f).connect(g).connect(ac.destination);
+  o.connect(f).connect(g).connect(master);
   o.start(t); o.stop(t+0.74);
+  noiseHit(0.5, 'bandpass', 320, 2, 0.16);
 }
 function thump(strong){
-  if(!ac || muted) return;
+  if(!ac) return;
   const t = ac.currentTime;
   const o = ac.createOscillator(), g = ac.createGain();
   o.type = 'sine'; o.frequency.setValueAtTime(strong?58:50, t);
+  o.frequency.exponentialRampToValueAtTime(strong?34:32, t+0.2);
   g.gain.setValueAtTime(0.0001, t);
-  g.gain.exponentialRampToValueAtTime(strong?0.5:0.3, t+0.015);
-  g.gain.exponentialRampToValueAtTime(0.0001, t+0.22);
-  o.connect(g).connect(ac.destination);
-  o.start(t); o.stop(t+0.25);
+  g.gain.exponentialRampToValueAtTime(strong?0.55:0.32, t+0.015);
+  g.gain.exponentialRampToValueAtTime(0.0001, t+0.24);
+  o.connect(g).connect(master);
+  o.start(t); o.stop(t+0.26);
+}
+function sfxStep(water){
+  if(water) noiseHit(0.26, 'highpass', 780, 0, 0.09);
+  else      noiseHit(0.075, 'bandpass', 760+Math.random()*280, 1.4, 0.05);
+}
+function sfxSpark(){
+  noiseHit(0.05, 'highpass', 2600, 0, 0.055);
+  tone('square', 1800+Math.random()*700, 900, 0.04, 0.02);
+}
+function sfxPallet(){          // 板を倒す
+  tone('sine', 130, 52, 0.3, 0.45);
+  noiseHit(0.16, 'lowpass', 900, 0, 0.34);
+  noiseHit(0.32, 'bandpass', 1500, 1.6, 0.14);
+}
+function sfxBreak(){           // 鬼が板を砕く
+  if(!ac) return;
+  const t0 = ac.currentTime;
+  for(let i=0;i<6;i++) noiseHit(0.1, 'bandpass', 900+Math.random()*1900, 2, 0.16, t0+i*0.055);
+  tone('sine', 95, 40, 0.42, 0.34);
+}
+function sfxHurt(){
+  tone('sawtooth', 320, 70, 0.34, 0.4);
+  noiseHit(0.3, 'lowpass', 1200, 0, 0.3);
+  tone('sine', 620, 620, 0.7, 0.1);        // 耳鳴りの不協和
+  tone('sine', 656, 656, 0.7, 0.1);
+}
+function sfxGenDone(){
+  const t = ac ? ac.currentTime : 0;
+  tone('triangle', 523, 523, 0.7, 0.16, t);
+  tone('triangle', 784, 784, 0.9, 0.13, t+0.06);
+  tone('sine',    1046,1046, 1.1, 0.08, t+0.12);
+}
+function sfxExit(){
+  const t = ac ? ac.currentTime : 0;
+  tone('sine', 110, 110, 2.6, 0.3, t);
+  tone('sine', 165, 165, 2.2, 0.18, t+0.02);
+  tone('triangle', 440, 440, 1.8, 0.1, t+0.05);
+  noiseHit(1.4, 'bandpass', 700, 1.2, 0.1, t);
+}
+function sfxWin(){
+  const t = ac ? ac.currentTime : 0;
+  [523,659,784,1046].forEach((f,i)=> tone('triangle', f, f, 1.5, 0.15, t+i*0.13));
+}
+function sfxLose(){
+  const t = ac ? ac.currentTime : 0;
+  tone('sawtooth', 180, 32, 1.6, 0.34, t);
+  tone('sine', 240, 232, 1.9, 0.14, t);     // うなる不協和
+  noiseHit(1.5, 'lowpass', 600, 0, 0.2, t);
 }
 function heartbeat(dt){
   if(oni.fl !== player.fl) return;
@@ -2398,6 +2552,8 @@ function gameOver(win){
   if(state !== 'play') return;
   state = 'over';
   paused = false;
+  setTension(0);
+  if(win) sfxWin(); else sfxLose();
   actBtn.classList.add('hidden');
   pauseBtn.classList.add('hidden');
   $('pause').classList.add('hidden');
@@ -2504,7 +2660,8 @@ function showSelect(){
   $('select').classList.remove('hidden');
 }
 function startStage(i){
-  if(!ac){ try{ ac = new (window.AudioContext||window.webkitAudioContext)(); }catch(e){} }
+  initAudio();
+  if(ac && ac.state === 'suspended') ac.resume();
   $('select').classList.add('hidden');
   $('result').classList.add('hidden');
   $('pause').classList.add('hidden');
@@ -2557,6 +2714,7 @@ function openPause(){
   if(state !== 'play' || paused) return;
   paused = true;
   updateMuteLabel();
+  duck(true);
   actBtn.classList.add('hidden');
   pauseBtn.classList.add('hidden');
   $('pause').classList.remove('hidden');
@@ -2564,13 +2722,14 @@ function openPause(){
 function closePause(){
   if(!paused) return;
   paused = false;
+  duck(false);
   $('pause').classList.add('hidden');
   pauseBtn.classList.remove('hidden');
   last = performance.now();          // 中断中の経過で dt が飛ばないように
 }
 pauseBtn.addEventListener('click', openPause);
 $('resumeBtn').onclick = closePause;
-$('muteBtn').onclick = ()=>{ muted = !muted; updateMuteLabel(); };
+$('muteBtn').onclick = ()=>{ setMuted(!muted); updateMuteLabel(); };
 $('giveUpBtn').onclick = ()=>{ paused = false; $('pause').classList.add('hidden'); showSelect(); };
 window.addEventListener('keydown', e=>{
   if(e.key === 'Escape'){
@@ -2627,6 +2786,25 @@ function loop(now){
       player.noiseT = 0.18;
     }
 
+    // 足音・修理の火花・BGMの緊張
+    if(ix||iy){
+      stepT -= dt;
+      if(stepT <= 0){
+        sfxStep(inWater(player));
+        stepT = (player.boost > 0 ? 0.22 : 0.34) * (inWater(player) ? 1.35 : 1);
+      }
+    }else stepT = 0;
+    if(player.repairing){
+      sparkT -= dt;
+      if(sparkT <= 0){ sfxSpark(); sparkT = 0.11 + Math.random()*0.15; }
+    }
+    {
+      const sameFl = oni.fl === player.fl;
+      const d = sameFl ? Math.hypot(player.gx-oni.gx, player.gy-oni.gy) : 99;
+      const prox = sameFl ? Math.max(0, 1 - d/11) : 0;
+      setTension(Math.min(1, Math.max(oni.awareness*0.85, prox*0.75)));
+    }
+
     const ri = roomAt(Math.floor(player.gx), Math.floor(player.gy), player.fl);
     if(ri !== lastRoom){
       lastRoom = ri;
@@ -2648,11 +2826,11 @@ function loop(now){
 
     let doneCount = 0;
     for(const g of gens){
-      if(!g.done && g.prog >= 1){ g.done = true; updateHUD(); }
+      if(!g.done && g.prog >= 1){ g.done = true; sfxGenDone(); updateHUD(); }
       if(g.done) doneCount++;
     }
     if(doneCount >= GENS_NEED && !exitOpen){
-      exitOpen = true; exitFlash = 2.8; updateHUD();
+      exitOpen = true; exitFlash = 2.8; sfxExit(); updateHUD();
     }
     if(exitFlash > 0) exitFlash -= dt;
     if(floorFlash > 0) floorFlash -= dt;
