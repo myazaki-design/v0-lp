@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<title>校舎ノ鬼 — モック v6</title>
+<title>校舎ノ鬼 — モック v7</title>
 <style>
   :root{ --ink:#0a0d0c; --bone:#cfc9b8; --blood:#8e1b1b; }
   *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent;}
@@ -70,7 +70,7 @@
 /* ============ 基本設定 ============ */
 const TILE = 46;
 const WALL_H = 16;
-const GENS_NEED = 4;      // 6基中4基
+const GENS_NEED = 4;
 const REPAIR_SEC = 6;
 const BREAK_SEC = 1.8;
 const BLEED_SEC = 10;
@@ -78,71 +78,99 @@ const BOOST_SEC = 3.0;
 const IFRAME_SEC = 1.8;
 const DROP_LIFE = 9;
 
-/* 記号: # 壁 / . 廊下 / , 教室 / d 机(通れない) / S 階段 */
+/* 記号
+   #壁 .床 S階段
+   d机 L ロッカー B本棚 P ピアノ b ベッド s 実験台 t 便房 T 事務机 e イーゼル p 植木 */
 const F1 = [
-"############",
-"#,d,#S.#,d,#",
-"#,,,#..#,,,#",
-"#,,,,..,,,,#",
-"#,d,#..#,d,#",
-"#,,,#..#,,,#",
-"#,,,#..#,,,#",
-"#.###..###.#",
-"#,d,#..#,d,#",
-"#,,,#..#,,,#",
-"#,,,,..,,,,#",
-"#,d,#..#,d,#",
-"#,,,#..#,,,#",
-"#,,,#..#,,,#",
-"###.#..#.###",
-"#,d,#..#,d,#",
-"#,,,#..#,,,#",
-"#,,,#..#,,,#",
-"#,,,,..,,,,#",
-"#,d,#..#,d,#",
-"#,,,#..#,,,#",
-"#,,,#..#,,,#",
-"#,,,#S.#,,,#",
-"############"];
+"####################",
+"#B.B.B.B#S.#TTT....#",
+"#B.B.B.B...........#",
+"#.......#..#....TTT#",
+"####.####..####.####",
+"#PP.....#..#bb..bb.#",
+"#PP................#",
+"#.......#..#bb..bb.#",
+"#d.d.d.d#..#.......#",
+"####.####..####.####",
+"#..................#",
+"#.................S#",
+"####.####..####.####",
+"#d.d.d.d#..#..p....#",
+"#..................#",
+"#d.d.d.d#..#....p..#",
+"#.......#..#.......#",
+"####.####..####.####",
+"#t.t.t..#..#d.d.d.d#",
+"#..................#",
+"#.......#..#d.d.d.d#",
+"####################"];
 
 const F2 = [
-"############",
-"#,d,#S.#,d,#",
-"#,,,#..#,,,#",
-"#,,,,..,,,,#",
-"#,,,#..#,,,#",
-"#,d,#..#,d,#",
-"#,,,#..#,,,#",
-"#,,,#..#,,,#",
-"###.#..#.###",
-"#..........#",
-"#..dd..dd..#",
-"#..........#",
-"#....dd....#",
-"#..........#",
-"#..dd..dd..#",
-"#..........#",
-"###.#..#.###",
-"#,,,#..#,,,#",
-"#,,,,..,,,,#",
-"#,d,#..#,d,#",
-"#,,,#..#,,,#",
-"#,,,#..#,,,#",
-"#,,,#S.#,,,#",
-"############"];
+"####################",
+"#s.s.s.s#S.#e..e..e#",
+"#..................#",
+"#s.s.s.s#..#e..e..e#",
+"####.####..####.####",
+"#d.d.d.d#..#LLL....#",
+"#..................#",
+"#d.d.d.d#..#....LLL#",
+"#.......#..#.......#",
+"####.####..####.####",
+"#..................#",
+"#.................S#",
+"####.####..####.####",
+"#.......#..#d.d.d.d#",
+"#..LL..............#",
+"#.......#..#d.d.d.d#",
+"#.......#..#.......#",
+"####.####..####.####",
+"#d.d.d.d#..#B.B.B.B#",
+"#..................#",
+"#d.d.d.d#..#.......#",
+"####################"];
 
 const FLOORS = [F1, F2];
 const FLOOR_NAME = ['1F','2F'];
 const MW = F1[0].length, MH = F1.length;
 
+const BLOCKS = '#dLBPbstTep';
 const tileAt = (x,y,fl)=>
   (x<0||y<0||x>=MW||y>=MH) ? '#' : FLOORS[fl][y][x];
-const solid = (x,y,fl)=>{ const c = tileAt(x,y,fl); return c==='#' || c==='d'; };
+const solid = (x,y,fl)=> BLOCKS.indexOf(tileAt(x,y,fl)) >= 0;
+const isWall = (x,y,fl)=> tileAt(x,y,fl) === '#';
+
+/* ============ 部屋 ============ */
+const ROOMS = [
+  {fl:0, x0:1,  y0:1,  x1:7,  y1:3,  type:'library',   name:'図書室'},
+  {fl:0, x0:12, y0:1,  x1:18, y1:3,  type:'staff',     name:'職員室'},
+  {fl:0, x0:1,  y0:5,  x1:7,  y1:8,  type:'music',     name:'音楽室'},
+  {fl:0, x0:12, y0:5,  x1:18, y1:8,  type:'infirmary', name:'保健室'},
+  {fl:0, x0:1,  y0:13, x1:7,  y1:16, type:'class',     name:'一年一組'},
+  {fl:0, x0:12, y0:13, x1:18, y1:16, type:'court',     name:'中庭'},
+  {fl:0, x0:1,  y0:18, x1:7,  y1:20, type:'toilet',    name:'手洗い場'},
+  {fl:0, x0:12, y0:18, x1:18, y1:20, type:'class',     name:'一年二組'},
+  {fl:1, x0:1,  y0:1,  x1:7,  y1:3,  type:'science',   name:'理科室'},
+  {fl:1, x0:12, y0:1,  x1:18, y1:3,  type:'art',       name:'美術室'},
+  {fl:1, x0:1,  y0:5,  x1:7,  y1:8,  type:'class',     name:'二年一組'},
+  {fl:1, x0:12, y0:5,  x1:18, y1:8,  type:'av',        name:'視聴覚室'},
+  {fl:1, x0:1,  y0:13, x1:7,  y1:16, type:'hall',      name:'多目的ホール'},
+  {fl:1, x0:12, y0:13, x1:18, y1:16, type:'class',     name:'二年二組'},
+  {fl:1, x0:1,  y0:18, x1:7,  y1:20, type:'class',     name:'二年三組'},
+  {fl:1, x0:12, y0:18, x1:18, y1:20, type:'library',   name:'書庫'}
+];
+const roomIdx = [new Int8Array(MW*MH).fill(-1), new Int8Array(MW*MH).fill(-1)];
+ROOMS.forEach((r,i)=>{
+  for(let y=r.y0;y<=r.y1;y++) for(let x=r.x0;x<=r.x1;x++)
+    roomIdx[r.fl][y*MW+x] = i;
+});
+const roomAt = (x,y,fl)=>
+  (x<0||y<0||x>=MW||y>=MH) ? -1 : roomIdx[fl][y*MW+x];
+const typeAt = (x,y,fl)=>{ const i = roomAt(x,y,fl); return i<0 ? 'corridor' : ROOMS[i].type; };
 
 /* 階段(同じ座標で上下階を結ぶ) */
 const STAIRS = [
-  [{fl:0,x:5,y:1},  {fl:1,x:5,y:1}],
-  [{fl:0,x:5,y:22}, {fl:1,x:5,y:22}]
+  [{fl:0,x:9,y:1},   {fl:1,x:9,y:1}],
+  [{fl:0,x:18,y:11}, {fl:1,x:18,y:11}]
 ];
 function stairLink(x,y,fl){
   for(const [a,b] of STAIRS){
@@ -163,7 +191,7 @@ function nearestStair(fl,gx,gy){
   return best;
 }
 
-const EXIT = {fl:0, x:6, y:22};   // 一階の昇降口
+const EXIT = {fl:0, x:9, y:20};
 
 const cv = document.getElementById('game');
 const ctx = cv.getContext('2d');
@@ -182,9 +210,18 @@ let state = 'title';
 let shake = 0, floorFlash = 0;
 let blood = [];
 let exitOpen = false, exitFlash = 0;
+let roomToast = 0, roomToastName = '', lastRoom = -2;
 
-function makeActor(fl,gx,gy,kind){
+/* 制服の配色 */
+const PALS = [
+  {coat:'#33405c', trim:'#dbe2ee', tie:'#a3232b', hair:'#221b17', skin:'#e3c3a2'}, // player
+  {coat:'#4d4334', trim:'#d8cfb8', tie:'#7d8a55', hair:'#3a2b22', skin:'#dcbb99'},
+  {coat:'#463a4a', trim:'#d5cbd9', tie:'#c08a3e', hair:'#2b2320', skin:'#d8b895'}
+];
+
+function makeActor(fl,gx,gy,kind,pal){
   return {fl, gx, gy, kind, alive:true, baseSpeed:0, face:1,
+          mvx:0, mvy:1, moveT:0, pal:pal||0,
           hp:2, bleed:0, boost:0, iframe:0, dropT:0,
           path:[], repath:0, wanderT:0, wx:0, wy:0, stairLock:false,
           bob:Math.random()*6, stun:0, breaking:null, breakT:0, repairing:false};
@@ -193,23 +230,24 @@ const spd = a => a.baseSpeed * (a.boost > 0 ? 2 : 1);
 let player, npcs, oni, actors, gens, pallets;
 
 function reset(){
-  player = makeActor(1, 2.5, 12.5, 'player'); player.baseSpeed = 3.3;
-  npcs = [ makeActor(1, 9.5, 12.5, 'npc'), makeActor(1, 9.5, 10.5, 'npc') ];
+  player = makeActor(1, 9.5, 15.5, 'player', 0); player.baseSpeed = 3.3;
+  npcs = [ makeActor(1, 10.5, 13.5, 'npc', 1), makeActor(1, 9.5, 17.5, 'npc', 2) ];
   npcs.forEach(n=>n.baseSpeed = 2.7);
-  oni = makeActor(0, 6.5, 1.5, 'oni'); oni.baseSpeed = 3.1; oni.hp = 99;
+  oni = makeActor(0, 10.5, 2.5, 'oni'); oni.baseSpeed = 3.1; oni.hp = 99;
   actors = [player, ...npcs, oni];
   gens = [
-    {fl:0,x:2,y:5},{fl:0,x:9,y:12},{fl:0,x:2,y:20},
-    {fl:1,x:9,y:2},{fl:1,x:2,y:11},{fl:1,x:9,y:20}
+    {fl:0,x:4,y:2},{fl:0,x:15,y:14},{fl:0,x:4,y:19},
+    {fl:1,x:4,y:2},{fl:1,x:15,y:6},{fl:1,x:4,y:15}
   ].map(g=>({...g, prog:0, done:false}));
   pallets = [
-    {fl:0,x:4,y:3},{fl:0,x:7,y:3},{fl:0,x:4,y:10},
-    {fl:0,x:7,y:10},{fl:0,x:4,y:18},{fl:0,x:7,y:18},
-    {fl:1,x:4,y:3},{fl:1,x:7,y:3},{fl:1,x:3,y:8},
-    {fl:1,x:8,y:8},{fl:1,x:4,y:18},{fl:1,x:7,y:18}
+    {fl:0,x:8,y:2},{fl:0,x:11,y:6},{fl:0,x:8,y:14},
+    {fl:0,x:11,y:19},{fl:0,x:4,y:9},{fl:0,x:15,y:12},
+    {fl:1,x:11,y:2},{fl:1,x:8,y:6},{fl:1,x:11,y:14},
+    {fl:1,x:8,y:19},{fl:1,x:15,y:9},{fl:1,x:4,y:12}
   ].map(p=>({...p, state:'stand', shake:0}));
   blood = [];
   exitOpen = false; exitFlash = 0; floorFlash = 0;
+  roomToast = 0; lastRoom = -2;
   updateHUD();
 }
 
@@ -289,8 +327,16 @@ function move(a, dx, dy, dt){
   const nx = a.gx + dx*step, ny = a.gy + dy*step;
   if(walkable(nx, a.gy, a.fl)) a.gx = nx;
   if(walkable(a.gx, ny, a.fl)) a.gy = ny;
-  if(dx) a.face = dx > 0 ? 1 : -1;
-  if(dx||dy) a.bob += dt*10;
+  if(dx||dy){
+    a.mvx = dx; a.mvy = dy; a.moveT = 0.1;
+    if(dx) a.face = dx > 0 ? 1 : -1;
+    a.bob += dt*11;
+  }
+}
+/* 0=下 1=左 2=右 3=上 */
+function dirOf(a){
+  if(Math.abs(a.mvx) > Math.abs(a.mvy)) return a.mvx > 0 ? 2 : 1;
+  return a.mvy > 0 ? 0 : 3;
 }
 
 /* ============ 階層をまたぐ経路探索 ============ */
@@ -301,7 +347,7 @@ function bfsPath(s, t, throughPallets){
   prev.set(key(s.fl,s.x,s.y), -1);
   const tk = key(t.fl,t.x,t.y);
   let guard = 0;
-  while(q.length && guard++ < 20000){
+  while(q.length && guard++ < 40000){
     const [fl,x,y] = q.shift();
     if(key(fl,x,y) === tk){
       const path = [];
@@ -313,7 +359,6 @@ function bfsPath(s, t, throughPallets){
       }
       return path;
     }
-    // 同じ階の隣接
     for(const [dx,dy] of [[1,0],[-1,0],[0,1],[0,-1]]){
       const nx=x+dx, ny=y+dy;
       if(solid(nx,ny,fl) || prev.has(key(fl,nx,ny))) continue;
@@ -321,7 +366,6 @@ function bfsPath(s, t, throughPallets){
       prev.set(key(fl,nx,ny), key(fl,x,y));
       q.push([fl,nx,ny]);
     }
-    // 階段
     const link = stairLink(x,y,fl);
     if(link && !prev.has(key(link.fl,link.x,link.y))){
       prev.set(key(link.fl,link.x,link.y), key(fl,x,y));
@@ -333,7 +377,7 @@ function bfsPath(s, t, throughPallets){
 function followPath(a, dt){
   if(!a.path.length) return false;
   const n = a.path[0];
-  if(n[0] !== a.fl){                       // 階段で移動
+  if(n[0] !== a.fl){
     a.fl = n[0]; a.gx = n[1]+0.5; a.gy = n[2]+0.5;
     a.path.shift();
     return true;
@@ -509,7 +553,7 @@ function updateStairs(a){
   if(a.stairLock) return;
   a.fl = link.fl; a.gx = link.x+0.5; a.gy = link.y+0.5;
   a.stairLock = true;
-  if(a === player){ floorFlash = 0.55; updateHUD(); }
+  if(a === player){ floorFlash = 0.55; lastRoom = -2; updateHUD(); }
 }
 
 /* ============ 血痕 ============ */
@@ -544,7 +588,7 @@ function thump(strong){
   o.start(t); o.stop(t+0.25);
 }
 function heartbeat(dt){
-  if(oni.fl !== player.fl) return;         // 階が違えば静か
+  if(oni.fl !== player.fl) return;
   const d = Math.hypot(player.gx-oni.gx, player.gy-oni.gy);
   if(d > 7.5) return;
   beatAt -= dt;
@@ -553,6 +597,105 @@ function heartbeat(dt){
 
 /* ============ 描画 ============ */
 const FL = ()=> player.fl;
+function rr(x,y,w,h,r){
+  ctx.beginPath();
+  ctx.moveTo(x+r,y);
+  ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r);
+  ctx.arcTo(x,y+h,x,y,r);     ctx.arcTo(x,y,x+w,y,r);
+  ctx.closePath();
+}
+
+/* --- 床材 --- */
+function paintTile(type, px, py, x, y, n){
+  const T = TILE;
+  switch(type){
+    case 'class':      // 教室: 暖色の木張り
+      ctx.fillStyle = `rgb(${96+n*14},${78+n*12},${56+n*10})`;
+      ctx.fillRect(px,py,T,T);
+      ctx.strokeStyle='rgba(48,38,26,.4)'; ctx.lineWidth=1;
+      ctx.beginPath();
+      ctx.moveTo(px,py+T/3); ctx.lineTo(px+T,py+T/3);
+      ctx.moveTo(px,py+T*2/3); ctx.lineTo(px+T,py+T*2/3);
+      ctx.stroke();
+      break;
+    case 'library':    // 図書室: 深緑の絨毯
+    case 'av':
+      ctx.fillStyle = type==='av' ? `rgb(${46+n*6},${42+n*6},${54+n*6})`
+                                  : `rgb(${42+n*6},${56+n*7},${46+n*6})`;
+      ctx.fillRect(px,py,T,T);
+      ctx.fillStyle='rgba(255,255,255,.035)';
+      for(let i=0;i<4;i++) ctx.fillRect(px+2, py+4+i*11, T-4, 1);
+      break;
+    case 'staff':      // 職員室: 灰青の絨毯
+      ctx.fillStyle = `rgb(${58+n*7},${64+n*7},${72+n*7})`;
+      ctx.fillRect(px,py,T,T);
+      ctx.fillStyle='rgba(0,0,0,.07)';
+      for(let i=0;i<3;i++) ctx.fillRect(px+3, py+7+i*13, T-6, 2);
+      break;
+    case 'music':      // 音楽室: 濃い寄木
+      ctx.fillStyle = `rgb(${74+n*10},${58+n*8},${44+n*8})`;
+      ctx.fillRect(px,py,T,T);
+      ctx.strokeStyle='rgba(30,22,14,.45)'; ctx.lineWidth=1;
+      ctx.strokeRect(px+2.5,py+2.5,T/2-3,T/2-3);
+      ctx.strokeRect(px+T/2+0.5,py+T/2+0.5,T/2-3,T/2-3);
+      break;
+    case 'infirmary':  // 保健室: 白いリノリウム
+      ctx.fillStyle = `rgb(${168+n*8},${172+n*8},${166+n*8})`;
+      ctx.fillRect(px,py,T,T);
+      ctx.strokeStyle='rgba(120,128,124,.5)'; ctx.lineWidth=1;
+      ctx.strokeRect(px+0.5,py+0.5,T-1,T-1);
+      break;
+    case 'toilet':     // 手洗い場: 小さな青タイル
+      ctx.fillStyle = `rgb(${118+n*8},${134+n*8},${138+n*8})`;
+      ctx.fillRect(px,py,T,T);
+      ctx.strokeStyle='rgba(70,86,90,.55)'; ctx.lineWidth=1;
+      for(let i=0;i<=3;i++){
+        ctx.beginPath();
+        ctx.moveTo(px+i*T/3, py); ctx.lineTo(px+i*T/3, py+T);
+        ctx.moveTo(px, py+i*T/3); ctx.lineTo(px+T, py+i*T/3);
+        ctx.stroke();
+      }
+      break;
+    case 'court':      // 中庭: 土と草
+      ctx.fillStyle = `rgb(${52+n*10},${62+n*12},${40+n*8})`;
+      ctx.fillRect(px,py,T,T);
+      ctx.fillStyle='rgba(120,150,90,.22)';
+      for(let i=0;i<5;i++){
+        const gx2 = px + ((x*17+y*31+i*13)%T), gy2 = py + ((x*29+y*11+i*23)%T);
+        ctx.fillRect(gx2, gy2, 2, 4);
+      }
+      break;
+    case 'science':    // 理科室: 暗い石タイル
+      ctx.fillStyle = `rgb(${62+n*6},${66+n*6},${70+n*6})`;
+      ctx.fillRect(px,py,T,T);
+      ctx.strokeStyle='rgba(28,32,36,.6)'; ctx.lineWidth=2;
+      ctx.strokeRect(px+1,py+1,T-2,T-2);
+      break;
+    case 'art':        // 美術室: 絵具の飛んだ床
+      ctx.fillStyle = `rgb(${118+n*10},${106+n*9},${88+n*8})`;
+      ctx.fillRect(px,py,T,T);
+      const cols = ['rgba(180,70,60,.3)','rgba(70,100,160,.3)','rgba(200,180,80,.3)'];
+      for(let i=0;i<3;i++){
+        ctx.fillStyle = cols[(x+y+i)%3];
+        ctx.beginPath();
+        ctx.arc(px+((x*23+i*17)%T), py+((y*19+i*29)%T), 2.5, 0, Math.PI*2);
+        ctx.fill();
+      }
+      break;
+    case 'hall':       // 多目的ホール: 磨いた床 + ライン
+      ctx.fillStyle = `rgb(${130+n*10},${112+n*9},${80+n*8})`;
+      ctx.fillRect(px,py,T,T);
+      ctx.strokeStyle='rgba(200,190,170,.28)'; ctx.lineWidth=2;
+      if(y===14||y===15){ ctx.beginPath(); ctx.moveTo(px,py+(y===14?T:0)); ctx.lineTo(px+T,py+(y===14?T:0)); ctx.stroke(); }
+      break;
+    default:           // 廊下: 市松のリノリウム
+      const chk = ((x+y)%2)===0 ? 6 : 0;
+      ctx.fillStyle = `rgb(${104+n*8+chk},${112+n*8+chk},${108+n*8+chk})`;
+      ctx.fillRect(px,py,T,T);
+      ctx.strokeStyle='rgba(58,66,64,.45)'; ctx.lineWidth=1;
+      ctx.strokeRect(px+0.5,py+0.5,T-1,T-1);
+  }
+}
 
 function drawFloor(camX,camY){
   const x0 = Math.max(0, Math.floor(camX/TILE)-1);
@@ -565,12 +708,7 @@ function drawFloor(camX,camY){
     if(c === '#') continue;
     const px = x*TILE-camX, py = y*TILE-camY;
     const n = ((x*73 + y*151) % 7) / 7;
-    let wood = (c === ',');
-    if(c === 'd'){   // 机の下地は周囲に合わせる
-      wood = tileAt(x-1,y,fl)===',' || tileAt(x+1,y,fl)===',';
-    }
     if(c === 'S'){
-      // 階段
       ctx.fillStyle = '#4a4640';
       ctx.fillRect(px, py, TILE, TILE);
       ctx.fillStyle = 'rgba(190,196,190,.22)';
@@ -579,26 +717,7 @@ function drawFloor(camX,camY){
       ctx.strokeRect(px+1.5, py+1.5, TILE-3, TILE-3);
       continue;
     }
-    if(wood){
-      // 教室: 暖色の木張り
-      ctx.fillStyle = `rgb(${92+n*14},${76+n*12},${56+n*10})`;
-      ctx.fillRect(px, py, TILE, TILE);
-      ctx.strokeStyle = 'rgba(48,38,26,.45)'; ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(px, py+TILE/3);   ctx.lineTo(px+TILE, py+TILE/3);
-      ctx.moveTo(px, py+TILE*2/3); ctx.lineTo(px+TILE, py+TILE*2/3);
-      ctx.stroke();
-      ctx.strokeStyle = 'rgba(40,32,22,.5)';
-      ctx.strokeRect(px+0.5, py+0.5, TILE-1, TILE-1);
-    }else{
-      // 廊下: 寒色のリノリウム(市松)
-      const chk = ((x+y)%2)===0;
-      const b = chk ? 6 : 0;
-      ctx.fillStyle = `rgb(${104+n*8+b},${112+n*8+b},${108+n*8+b})`;
-      ctx.fillRect(px, py, TILE, TILE);
-      ctx.strokeStyle = 'rgba(58,66,64,.45)'; ctx.lineWidth = 1;
-      ctx.strokeRect(px+0.5, py+0.5, TILE-1, TILE-1);
-    }
+    paintTile(typeAt(x,y,fl), px, py, x, y, n);
   }
 }
 
@@ -618,7 +737,7 @@ function drawWall(x,y,camX,camY){
   const px = x*TILE-camX, py = y*TILE-camY;
   if(px<-TILE*2||px>W+TILE||py<-TILE*2||py>H+TILE) return;
   const fl = FL();
-  const openBelow = !solid(x, y+1, fl);
+  const openBelow = !isWall(x, y+1, fl);
   ctx.fillStyle = '#2b3a4a';
   ctx.fillRect(px, py - (openBelow?WALL_H:0), TILE, TILE);
   ctx.strokeStyle = '#0c1219'; ctx.lineWidth = 2;
@@ -634,19 +753,118 @@ function drawWall(x,y,camX,camY){
   }
 }
 
-function drawDesk(x,y,camX,camY){
-  const px = x*TILE-camX, py = y*TILE-camY;
-  if(px<-TILE*2||px>W+TILE||py<-TILE*2||py>H+TILE) return;
-  // 椅子
-  ctx.fillStyle = '#4a3c28';
-  ctx.fillRect(px+TILE*0.28, py+TILE*0.64, TILE*0.44, TILE*0.22);
-  // 天板
-  ctx.fillStyle = '#9a7c50';
-  ctx.fillRect(px+TILE*0.14, py+TILE*0.2, TILE*0.72, TILE*0.44);
-  ctx.strokeStyle = '#4a3a22'; ctx.lineWidth = 2;
-  ctx.strokeRect(px+TILE*0.14, py+TILE*0.2, TILE*0.72, TILE*0.44);
-  ctx.fillStyle = 'rgba(255,240,210,.18)';
-  ctx.fillRect(px+TILE*0.14, py+TILE*0.2, TILE*0.72, 3);
+/* --- 什器 --- */
+function drawProp(c,x,y,camX,camY){
+  const px = x*TILE-camX, py = y*TILE-camY, T = TILE;
+  if(px<-T*2||px>W+T||py<-T*2||py>H+T) return;
+  switch(c){
+    case 'd':   // 生徒机と椅子
+      ctx.fillStyle='#4a3c28'; ctx.fillRect(px+T*0.28, py+T*0.66, T*0.44, T*0.2);
+      ctx.fillStyle='#9a7c50'; ctx.fillRect(px+T*0.14, py+T*0.22, T*0.72, T*0.42);
+      ctx.strokeStyle='#4a3a22'; ctx.lineWidth=2;
+      ctx.strokeRect(px+T*0.14, py+T*0.22, T*0.72, T*0.42);
+      ctx.fillStyle='rgba(255,240,210,.18)'; ctx.fillRect(px+T*0.14, py+T*0.22, T*0.72, 3);
+      break;
+    case 'T':   // 事務机 + 書類
+      ctx.fillStyle='#5d5346'; ctx.fillRect(px+T*0.08, py+T*0.24, T*0.84, T*0.5);
+      ctx.strokeStyle='#2e2820'; ctx.lineWidth=2;
+      ctx.strokeRect(px+T*0.08, py+T*0.24, T*0.84, T*0.5);
+      ctx.fillStyle='#cfc9b8'; ctx.fillRect(px+T*0.18, py+T*0.32, T*0.26, T*0.2);
+      ctx.fillStyle='#22303a'; ctx.fillRect(px+T*0.54, py+T*0.26, T*0.3, T*0.24);
+      ctx.fillStyle='rgba(150,200,220,.35)'; ctx.fillRect(px+T*0.57, py+T*0.29, T*0.24, T*0.16);
+      break;
+    case 'L':   // ロッカー
+      ctx.fillStyle='#6b7378'; ctx.fillRect(px+T*0.1, py+T*0.06, T*0.8, T*0.82);
+      ctx.strokeStyle='#2b3236'; ctx.lineWidth=2;
+      ctx.strokeRect(px+T*0.1, py+T*0.06, T*0.8, T*0.82);
+      ctx.strokeStyle='rgba(30,36,40,.7)'; ctx.lineWidth=1;
+      ctx.beginPath(); ctx.moveTo(px+T*0.5, py+T*0.06); ctx.lineTo(px+T*0.5, py+T*0.88); ctx.stroke();
+      ctx.fillStyle='rgba(20,24,28,.75)';
+      for(let i=0;i<3;i++){
+        ctx.fillRect(px+T*0.16, py+T*0.16+i*4, T*0.26, 2);
+        ctx.fillRect(px+T*0.56, py+T*0.16+i*4, T*0.26, 2);
+      }
+      ctx.fillStyle='#b9c0c4';
+      ctx.fillRect(px+T*0.44, py+T*0.46, 2, 6); ctx.fillRect(px+T*0.54, py+T*0.46, 2, 6);
+      break;
+    case 'B':   // 本棚
+      ctx.fillStyle='#4a3826'; ctx.fillRect(px+T*0.08, py+T*0.08, T*0.84, T*0.8);
+      ctx.strokeStyle='#241a10'; ctx.lineWidth=2;
+      ctx.strokeRect(px+T*0.08, py+T*0.08, T*0.84, T*0.8);
+      const spines=['#8e3a3a','#3a5a8e','#8e7a3a','#3a7a5a','#6a3a7a'];
+      for(let r=0;r<3;r++){
+        for(let i=0;i<6;i++){
+          ctx.fillStyle = spines[(x+y+r+i)%5];
+          ctx.fillRect(px+T*0.13+i*T*0.125, py+T*0.13+r*T*0.25, T*0.1, T*0.19);
+        }
+        ctx.fillStyle='#2e2216';
+        ctx.fillRect(px+T*0.08, py+T*0.32+r*T*0.25, T*0.84, 3);
+      }
+      break;
+    case 'P':   // ピアノ
+      ctx.fillStyle='#14161a'; ctx.fillRect(px+T*0.06, py+T*0.14, T*0.88, T*0.62);
+      ctx.strokeStyle='#000'; ctx.lineWidth=2;
+      ctx.strokeRect(px+T*0.06, py+T*0.14, T*0.88, T*0.62);
+      ctx.fillStyle='rgba(200,210,225,.22)'; ctx.fillRect(px+T*0.06, py+T*0.14, T*0.88, 4);
+      ctx.fillStyle='#e8e4d8'; ctx.fillRect(px+T*0.1, py+T*0.6, T*0.8, T*0.14);
+      ctx.fillStyle='#14161a';
+      for(let i=0;i<7;i++) ctx.fillRect(px+T*0.14+i*T*0.105, py+T*0.6, 2.5, T*0.09);
+      break;
+    case 'b':   // 保健室のベッド
+      ctx.fillStyle='#8e959b'; ctx.fillRect(px+T*0.12, py+T*0.1, T*0.76, T*0.78);
+      ctx.fillStyle='#dfe3e6'; ctx.fillRect(px+T*0.16, py+T*0.16, T*0.68, T*0.66);
+      ctx.strokeStyle='#7d858b'; ctx.lineWidth=2;
+      ctx.strokeRect(px+T*0.16, py+T*0.16, T*0.68, T*0.66);
+      ctx.fillStyle='#c3cad0'; ctx.fillRect(px+T*0.22, py+T*0.2, T*0.56, T*0.2);
+      ctx.fillStyle='rgba(120,140,160,.35)'; ctx.fillRect(px+T*0.16, py+T*0.52, T*0.68, T*0.3);
+      break;
+    case 's':   // 実験台と流し
+      ctx.fillStyle='#2f3a3e'; ctx.fillRect(px+T*0.06, py+T*0.2, T*0.88, T*0.6);
+      ctx.strokeStyle='#151c1f'; ctx.lineWidth=2;
+      ctx.strokeRect(px+T*0.06, py+T*0.2, T*0.88, T*0.6);
+      ctx.fillStyle='#48555a'; ctx.fillRect(px+T*0.06, py+T*0.2, T*0.88, 4);
+      ctx.fillStyle='#1b2427';
+      ctx.beginPath(); ctx.ellipse(px+T*0.34, py+T*0.52, T*0.14, T*0.11, 0, 0, Math.PI*2); ctx.fill();
+      ctx.strokeStyle='#9aa4a8'; ctx.lineWidth=2;
+      ctx.beginPath(); ctx.moveTo(px+T*0.34, py+T*0.36); ctx.lineTo(px+T*0.34, py+T*0.28);
+      ctx.lineTo(px+T*0.46, py+T*0.28); ctx.stroke();
+      ctx.fillStyle='rgba(150,200,170,.5)';
+      ctx.fillRect(px+T*0.66, py+T*0.3, T*0.08, T*0.16);
+      break;
+    case 't':   // 便房
+      ctx.fillStyle='#9aa6ab'; ctx.fillRect(px+T*0.08, py+T*0.06, T*0.84, T*0.14);
+      ctx.strokeStyle='#4d5659'; ctx.lineWidth=2;
+      ctx.strokeRect(px+T*0.08, py+T*0.06, T*0.84, T*0.14);
+      ctx.fillStyle='#d9dee0';
+      ctx.beginPath(); ctx.ellipse(px+T*0.5, py+T*0.52, T*0.16, T*0.2, 0, 0, Math.PI*2); ctx.fill();
+      ctx.strokeStyle='#96a0a4'; ctx.lineWidth=2; ctx.stroke();
+      ctx.fillStyle='#c3cbcd'; ctx.fillRect(px+T*0.38, py+T*0.2, T*0.24, T*0.12);
+      break;
+    case 'e':   // イーゼル
+      ctx.strokeStyle='#7a5f3c'; ctx.lineWidth=3;
+      ctx.beginPath();
+      ctx.moveTo(px+T*0.28, py+T*0.86); ctx.lineTo(px+T*0.44, py+T*0.24);
+      ctx.moveTo(px+T*0.72, py+T*0.86); ctx.lineTo(px+T*0.56, py+T*0.24);
+      ctx.stroke();
+      ctx.fillStyle='#ded6c4'; ctx.fillRect(px+T*0.22, py+T*0.18, T*0.56, T*0.42);
+      ctx.strokeStyle='#5c4a30'; ctx.lineWidth=2;
+      ctx.strokeRect(px+T*0.22, py+T*0.18, T*0.56, T*0.42);
+      ctx.fillStyle='rgba(150,60,60,.55)';
+      ctx.beginPath(); ctx.arc(px+T*0.42, py+T*0.36, 5, 0, Math.PI*2); ctx.fill();
+      ctx.fillStyle='rgba(60,80,140,.5)';
+      ctx.fillRect(px+T*0.52, py+T*0.4, 10, 8);
+      break;
+    case 'p':   // 中庭の植木
+      ctx.fillStyle='#4a3722'; ctx.fillRect(px+T*0.44, py+T*0.5, T*0.12, T*0.36);
+      ctx.fillStyle='#2f4a2c';
+      ctx.beginPath(); ctx.arc(px+T*0.5, py+T*0.38, T*0.3, 0, Math.PI*2); ctx.fill();
+      ctx.fillStyle='#3c5c36';
+      ctx.beginPath(); ctx.arc(px+T*0.4, py+T*0.32, T*0.17, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(px+T*0.62, py+T*0.42, T*0.14, 0, Math.PI*2); ctx.fill();
+      ctx.fillStyle='rgba(180,210,170,.18)';
+      ctx.beginPath(); ctx.arc(px+T*0.42, py+T*0.28, T*0.09, 0, Math.PI*2); ctx.fill();
+      break;
+  }
 }
 
 function drawGen(g,camX,camY){
@@ -724,60 +942,246 @@ function drawPallet(p,camX,camY){
   }
 }
 
-function drawActor(a,camX,camY,t){
-  const px = a.gx*TILE-camX, py = a.gy*TILE-camY;
-  const bob = Math.sin(a.bob)*1.5;
-  if(a.iframe > 0 && Math.floor(a.iframe*12) % 2 === 0) return;
+/* --- 生徒スプライト --- */
+function drawSurvivor(a, px, py, t){
+  const P = PALS[a.pal] || PALS[0];
+  const d = dirOf(a);
+  const walking = a.moveT > 0;
+  const sw = walking ? Math.sin(a.bob) : 0;
+  const hurt = a.hp <= 1;
+  const coat = hurt ? '#63707e' : P.coat;
+  const side = (d===1 || d===2);
+  const f = d===1 ? -1 : 1;      // 左右の向き
 
-  ctx.fillStyle = 'rgba(0,0,0,.5)';
-  ctx.beginPath(); ctx.ellipse(px, py+6, 11, 6, 0, 0, Math.PI*2); ctx.fill();
+  // 影
+  ctx.fillStyle = 'rgba(0,0,0,.45)';
+  ctx.beginPath(); ctx.ellipse(px, py+11, 10, 4.5, 0, 0, Math.PI*2); ctx.fill();
 
-  if(a.kind === 'oni'){
-    const sway = Math.sin(t*2.2)*1.5;
-    ctx.fillStyle = '#120a0d';
-    ctx.beginPath(); ctx.ellipse(px+sway*0.4, py, 13, 11, 0, 0, Math.PI*2); ctx.fill();
-    ctx.fillStyle = '#1c1013';
-    ctx.beginPath(); ctx.arc(px+sway*0.5, py-3, 8, 0, Math.PI*2); ctx.fill();
-    ctx.save();
-    ctx.shadowColor = '#ff2020'; ctx.shadowBlur = 10;
-    ctx.fillStyle = '#ff3b3b';
-    ctx.beginPath(); ctx.arc(px-3.5+sway*0.5, py-5, 2, 0, Math.PI*2); ctx.fill();
-    ctx.beginPath(); ctx.arc(px+3.5+sway*0.5, py-5, 2, 0, Math.PI*2); ctx.fill();
-    ctx.restore();
+  // 脚
+  ctx.fillStyle = '#232936';
+  if(side){
+    ctx.fillRect(px-2.5+f*1.5, py+2, 5, 9+sw*2);
+    ctx.fillRect(px-2.5-f*1.5, py+2, 5, 9-sw*2);
   }else{
-    const isP = a.kind === 'player';
-    const hurt = a.hp <= 1;
-    const body = isP ? (hurt ? '#7a8a94' : '#8ea6b8') : (hurt ? '#8f8368' : '#a89a7c');
-    const head = isP ? '#d8cbb4' : '#cbbfa6';
-    if(a.boost > 0){
-      ctx.fillStyle = 'rgba(207,201,184,.14)';
-      ctx.beginPath(); ctx.ellipse(px - a.face*9, py+bob*0.3, 10, 8, 0, 0, Math.PI*2); ctx.fill();
+    ctx.fillRect(px-5.5, py+2, 4.5, 9+sw*2);
+    ctx.fillRect(px+1,   py+2, 4.5, 9-sw*2);
+  }
+  ctx.fillStyle = '#12161c';
+  if(side){
+    ctx.fillRect(px-3+f*1.5, py+10+sw*2, 6, 2.5);
+    ctx.fillRect(px-3-f*1.5, py+10-sw*2, 6, 2.5);
+  }else{
+    ctx.fillRect(px-6, py+10+sw*2, 5.5, 2.5);
+    ctx.fillRect(px+0.5, py+10-sw*2, 5.5, 2.5);
+  }
+
+  // 胴(制服)
+  const bw = side ? 11 : 14;
+  ctx.fillStyle = coat;
+  rr(px-bw/2, py-9, bw, 12, 4); ctx.fill();
+  ctx.fillStyle = 'rgba(0,0,0,.18)';
+  rr(px-bw/2, py-1, bw, 4, 2); ctx.fill();
+
+  // セーラー襟とリボン
+  if(d !== 3){
+    ctx.fillStyle = P.trim;
+    if(side){
+      ctx.beginPath();
+      ctx.moveTo(px-4*f, py-9); ctx.lineTo(px+5*f, py-9);
+      ctx.lineTo(px+2*f, py-3); ctx.closePath(); ctx.fill();
+    }else{
+      ctx.beginPath();
+      ctx.moveTo(px-6, py-9); ctx.lineTo(px+6, py-9);
+      ctx.lineTo(px+3, py-5); ctx.lineTo(px, py-2);
+      ctx.lineTo(px-3, py-5); ctx.closePath(); ctx.fill();
     }
-    ctx.fillStyle = body;
-    ctx.beginPath(); ctx.ellipse(px, py+bob*0.3, 10, 8, 0, 0, Math.PI*2); ctx.fill();
-    ctx.fillStyle = head;
-    ctx.beginPath(); ctx.arc(px, py-2+bob*0.3, 6, 0, Math.PI*2); ctx.fill();
-    ctx.fillStyle = 'rgba(30,26,20,.35)';
-    ctx.beginPath(); ctx.arc(px, py-3+bob*0.3, 5, Math.PI*0.15, Math.PI*0.85); ctx.fill();
-    if(hurt){
-      ctx.fillStyle = 'rgba(140,20,20,.75)';
-      ctx.beginPath(); ctx.arc(px+4, py+1, 3, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = P.tie;
+    ctx.beginPath();
+    ctx.moveTo(px+(side?1.5*f:0), py-5);
+    ctx.lineTo(px+(side?1.5*f:0)-2.5, py-1);
+    ctx.lineTo(px+(side?1.5*f:0)+2.5, py-1);
+    ctx.closePath(); ctx.fill();
+  }else{
+    ctx.fillStyle = P.trim;
+    ctx.fillRect(px-6, py-9, 12, 4.5);
+  }
+
+  // 腕
+  ctx.fillStyle = coat;
+  if(side){
+    ctx.fillRect(px+(f>0?3:-6.5), py-7+sw*1.5, 3.5, 9);
+  }else{
+    ctx.fillRect(px-8.5, py-7+sw*1.5, 3.5, 9);
+    ctx.fillRect(px+5,   py-7-sw*1.5, 3.5, 9);
+  }
+
+  // 頭
+  ctx.fillStyle = P.skin;
+  ctx.beginPath(); ctx.arc(px, py-15, 6, 0, Math.PI*2); ctx.fill();
+
+  // 髪
+  ctx.fillStyle = P.hair;
+  if(d === 3){
+    ctx.beginPath(); ctx.arc(px, py-15, 6.2, 0, Math.PI*2); ctx.fill();
+  }else{
+    ctx.beginPath(); ctx.arc(px, py-15.5, 6.2, Math.PI, 0); ctx.fill();
+    ctx.fillRect(px-6.2, py-16, 2.6, 6);
+    ctx.fillRect(px+3.6, py-16, 2.6, 6);
+    ctx.fillStyle = P.hair;
+    ctx.beginPath();
+    ctx.moveTo(px-6, py-15.5); ctx.lineTo(px+6, py-15.5);
+    ctx.lineTo(px+2, py-11.5); ctx.lineTo(px-2, py-13.5);
+    ctx.closePath(); ctx.fill();
+  }
+
+  // 目
+  if(d !== 3){
+    ctx.fillStyle = '#1a1614';
+    if(side){
+      ctx.fillRect(px+f*2 -1, py-14.5, 1.8, 2);
+    }else{
+      ctx.fillRect(px-3.2, py-14.5, 1.8, 2);
+      ctx.fillRect(px+1.4, py-14.5, 1.8, 2);
     }
-    if(isP){
-      ctx.save();
-      ctx.shadowColor = '#ffd28a'; ctx.shadowBlur = 9;
-      ctx.fillStyle = '#ffd28a';
-      ctx.beginPath(); ctx.arc(px+a.face*11, py+3, 2.5, 0, Math.PI*2); ctx.fill();
-      ctx.restore();
+  }
+
+  // 手提げランプ(プレイヤー)
+  if(a.kind === 'player'){
+    ctx.save();
+    ctx.shadowColor = '#ffd28a'; ctx.shadowBlur = 9;
+    ctx.fillStyle = '#ffd28a';
+    ctx.beginPath(); ctx.arc(px + a.face*10, py+1, 2.5, 0, Math.PI*2); ctx.fill();
+    ctx.restore();
+  }
+  // 負傷
+  if(hurt){
+    ctx.fillStyle = 'rgba(150,20,20,.8)';
+    ctx.fillRect(px+1, py-6, 4, 6);
+    ctx.beginPath(); ctx.arc(px+2, py+1, 2, 0, Math.PI*2); ctx.fill();
+  }
+  // 加速の残り香
+  if(a.boost > 0){
+    ctx.strokeStyle = 'rgba(215,210,195,.35)'; ctx.lineWidth = 1.5;
+    for(let i=0;i<3;i++){
+      const o = 8+i*5;
+      ctx.beginPath();
+      ctx.moveTo(px - a.face*o, py-6+i*4); ctx.lineTo(px - a.face*(o+6), py-6+i*4);
+      ctx.stroke();
     }
-    if(a.repairing && Math.random() < 0.3){
-      ctx.fillStyle = '#ffd76a';
-      ctx.fillRect(px-3+Math.random()*8, py-12+Math.random()*6, 2, 2);
-    }
+  }
+  // 修理の火花
+  if(a.repairing && Math.random() < 0.3){
+    ctx.fillStyle = '#ffd76a';
+    ctx.fillRect(px-3+Math.random()*8, py-4+Math.random()*6, 2, 2);
   }
 }
 
-/* 画面隅のマーカー(共通) */
+/* --- 鬼スプライト --- */
+function drawOni(a, px, py, t){
+  const sway = Math.sin(t*2.2)*1.6;
+  const step = Math.sin(a.bob*0.8)*(a.moveT>0?1:0);
+  const f = a.face;
+
+  ctx.fillStyle = 'rgba(0,0,0,.55)';
+  ctx.beginPath(); ctx.ellipse(px, py+12, 13, 5.5, 0, 0, Math.PI*2); ctx.fill();
+
+  // 脚
+  ctx.fillStyle = '#0e0a0c';
+  ctx.fillRect(px-6, py+2, 5, 11+step*2);
+  ctx.fillRect(px+1, py+2, 5, 11-step*2);
+
+  // 裾のほつれた衣
+  ctx.fillStyle = '#150f12';
+  ctx.beginPath();
+  ctx.moveTo(px-11+sway*0.3, py-10);
+  ctx.lineTo(px+11+sway*0.3, py-10);
+  ctx.lineTo(px+13, py+6);
+  for(let i=5;i>=0;i--){
+    const rx = px - 13 + i*(26/5);
+    ctx.lineTo(rx, py + (i%2 ? 10 : 4));
+  }
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = 'rgba(90,20,25,.45)'; ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(px-9, py-4); ctx.lineTo(px+9, py-1);
+  ctx.stroke();
+
+  // 長い腕
+  ctx.fillStyle = '#0e0a0c';
+  ctx.fillRect(px-13+sway*0.3, py-8, 4, 15+step*2);
+  ctx.fillRect(px+9+sway*0.3,  py-8, 4, 15-step*2);
+
+  // 鉈
+  ctx.save();
+  ctx.translate(px + f*13, py + 6 - step*2);
+  ctx.rotate(f*0.35 + Math.sin(t*1.7)*0.06);
+  ctx.fillStyle = '#3a2b1e';
+  ctx.fillRect(-1.5, -2, 3, 9);
+  const bg = ctx.createLinearGradient(0,-22,0,-2);
+  bg.addColorStop(0, '#e8eef2');
+  bg.addColorStop(0.5, '#9aa6ae');
+  bg.addColorStop(1, '#5e686f');
+  ctx.fillStyle = bg;
+  ctx.beginPath();
+  ctx.moveTo(-2.5, -2); ctx.lineTo(2.5, -2);
+  ctx.lineTo(3.5, -20); ctx.lineTo(0, -24); ctx.lineTo(-2.5, -19);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = 'rgba(120,16,16,.55)';
+  ctx.fillRect(-1.5, -14, 3, 8);
+  ctx.restore();
+
+  // 首と頭
+  ctx.fillStyle = '#120c0e';
+  ctx.beginPath(); ctx.arc(px+sway*0.5, py-16, 9, 0, Math.PI*2); ctx.fill();
+
+  // 能面
+  ctx.fillStyle = '#c9bda4';
+  ctx.beginPath();
+  ctx.ellipse(px+sway*0.5, py-16, 6, 7.5, 0, 0, Math.PI*2); ctx.fill();
+  ctx.strokeStyle = 'rgba(60,45,35,.5)'; ctx.lineWidth = 1; ctx.stroke();
+  // 口
+  ctx.strokeStyle = '#5c3a30'; ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(px-3+sway*0.5, py-12.5);
+  ctx.quadraticCurveTo(px+sway*0.5, py-10.5, px+3+sway*0.5, py-12.5);
+  ctx.stroke();
+
+  // 角
+  ctx.fillStyle = '#ded4c0';
+  for(const s of [-1, 1]){
+    ctx.beginPath();
+    ctx.moveTo(px+s*4.5+sway*0.5, py-21);
+    ctx.quadraticCurveTo(px+s*9+sway*0.5, py-28, px+s*5.5+sway*0.5, py-31);
+    ctx.quadraticCurveTo(px+s*6+sway*0.5, py-25, px+s*2.5+sway*0.5, py-21);
+    ctx.closePath(); ctx.fill();
+  }
+
+  // 垂れた髪
+  ctx.strokeStyle = '#0a0709'; ctx.lineWidth = 2;
+  for(let i=-3;i<=3;i++){
+    ctx.beginPath();
+    ctx.moveTo(px+i*2.4+sway*0.5, py-22);
+    ctx.quadraticCurveTo(px+i*3.4+sway, py-12, px+i*2.8+sway*1.4, py-3+Math.sin(t*2+i)*1.5);
+    ctx.stroke();
+  }
+
+  // 眼
+  ctx.save();
+  ctx.shadowColor = '#ff2020'; ctx.shadowBlur = 12;
+  ctx.fillStyle = '#ff3b3b';
+  ctx.beginPath(); ctx.ellipse(px-2.6+sway*0.5, py-17.5, 1.9, 1.2, 0, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(px+2.6+sway*0.5, py-17.5, 1.9, 1.2, 0, 0, Math.PI*2); ctx.fill();
+  ctx.restore();
+}
+
+function drawActor(a,camX,camY,t){
+  const px = a.gx*TILE-camX, py = a.gy*TILE-camY;
+  if(a.iframe > 0 && Math.floor(a.iframe*12) % 2 === 0) return;
+  if(a.kind === 'oni') drawOni(a, px, py, t);
+  else drawSurvivor(a, px, py, t);
+}
+
+/* 画面隅のマーカー */
 function edgeMarker(tx,ty,draw){
   const M = 46, cx = W/2, cy = H/2;
   if(tx > M && tx < W-M && ty > M && ty < H-M) return false;
@@ -793,7 +1197,6 @@ function drawOniIndicator(camX,camY,t){
   const near = oni.fl===player.fl ? Math.max(0, 1 - dist/16) : 0;
 
   if(oni.fl !== player.fl){
-    // 別の階にいる — 上下だけ知らせる
     const up = oni.fl > player.fl;
     const px = W/2, py = 74;
     ctx.save();
@@ -839,7 +1242,6 @@ function drawOniIndicator(camX,camY,t){
 
 function drawGoalIndicator(camX,camY){
   if(!exitOpen) return;
-  // 出口が別の階なら、まず階段へ導く
   let tgt = (EXIT.fl === player.fl)
     ? {x:EXIT.x, y:EXIT.y}
     : nearestStair(player.fl, player.gx, player.gy);
@@ -887,7 +1289,7 @@ function render(t){
   for(let y=0;y<MH;y++) for(let x=0;x<MW;x++){
     const c = tileAt(x,y,fl);
     if(c==='#') items.push({d:y, wall:[x,y]});
-    else if(c==='d') items.push({d:y+0.6, desk:[x,y]});
+    else if(c!=='.' && c!=='S') items.push({d:y+0.6, prop:[c,x,y]});
   }
   for(const g of gens)   if(g.fl===fl) items.push({d:g.y+0.5, gen:g});
   if(EXIT.fl===fl)       items.push({d:EXIT.y+0.5, exit:true});
@@ -899,7 +1301,7 @@ function render(t){
   items.sort((p,q)=>p.d-q.d);
   for(const it of items){
     if(it.wall)        drawWall(it.wall[0],it.wall[1],camX,camY);
-    else if(it.desk)   drawDesk(it.desk[0],it.desk[1],camX,camY);
+    else if(it.prop)   drawProp(it.prop[0],it.prop[1],it.prop[2],camX,camY);
     else if(it.gen)    drawGen(it.gen,camX,camY);
     else if(it.exit)   drawExit(camX,camY,t);
     else if(it.pallet) drawPallet(it.pallet,camX,camY);
@@ -915,6 +1317,19 @@ function render(t){
   g.addColorStop(1, 'rgba(3,5,6,.985)');
   ctx.fillStyle = g;
   ctx.fillRect(0,0,W,H);
+
+  // 中庭には月明かりが落ちる
+  for(const r of ROOMS){
+    if(r.fl!==fl || r.type!=='court') continue;
+    const cx0 = (r.x0)*TILE-camX, cy0 = (r.y0)*TILE-camY;
+    const cw = (r.x1-r.x0+1)*TILE, ch = (r.y1-r.y0+1)*TILE;
+    if(cx0>W||cy0>H||cx0+cw<0||cy0+ch<0) continue;
+    const mg = ctx.createRadialGradient(cx0+cw/2, cy0+ch/2, 0, cx0+cw/2, cy0+ch/2, Math.max(cw,ch)*0.7);
+    mg.addColorStop(0,'rgba(150,175,205,.3)');
+    mg.addColorStop(1,'rgba(150,175,205,0)');
+    ctx.fillStyle = mg;
+    ctx.fillRect(cx0-20, cy0-20, cw+40, ch+40);
+  }
 
   for(const gen of gens){
     if(!gen.done || gen.fl!==fl) continue;
@@ -957,7 +1372,18 @@ function render(t){
 
   if(state === 'play'){ drawOniIndicator(camX,camY,t); drawGoalIndicator(camX,camY); }
 
-  // 階移動のフラッシュ
+  // 部屋名
+  if(roomToast > 0 && floorFlash <= 0){
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, roomToast*1.4) * 0.85;
+    ctx.fillStyle = '#cfc9b8';
+    ctx.font = '600 15px "Hiragino Mincho ProN", serif';
+    ctx.textAlign = 'center';
+    ctx.shadowColor = '#000'; ctx.shadowBlur = 8;
+    ctx.fillText(roomToastName, W/2, H - 96);
+    ctx.restore();
+  }
+
   if(floorFlash > 0){
     ctx.fillStyle = `rgba(0,0,0,${Math.min(1,floorFlash*1.6)})`;
     ctx.fillRect(0,0,W,H);
@@ -981,16 +1407,6 @@ function render(t){
     ctx.font = '13px "Hiragino Mincho ProN", serif';
     ctx.fillText('一階へ降りろ', W/2, H*0.33+28);
     ctx.restore();
-  }
-
-  if(player.boost > 0 && player.alive){
-    ctx.strokeStyle = `rgba(207,201,184,${0.1+0.1*Math.sin(t*30)})`;
-    ctx.lineWidth = 2;
-    for(let i=0;i<5;i++){
-      const yy = (i+1)*H/6;
-      ctx.beginPath(); ctx.moveTo(10, yy); ctx.lineTo(38, yy); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(W-38, yy); ctx.lineTo(W-10, yy); ctx.stroke();
-    }
   }
 
   if(stick.active){
@@ -1065,6 +1481,14 @@ function loop(now){
     updateStairs(player);
     if(gNear){ player.repairing = true; gNear.prog += dt / REPAIR_SEC; }
 
+    // 入った部屋の名を出す
+    const ri = roomAt(Math.floor(player.gx), Math.floor(player.gy), player.fl);
+    if(ri !== lastRoom){
+      lastRoom = ri;
+      if(ri >= 0){ roomToastName = ROOMS[ri].name; roomToast = 2.0; }
+    }
+    if(roomToast > 0) roomToast -= dt;
+
     for(const n of npcs) if(n.alive) updateNPC(n, dt);
     updateOni(dt);
     updateBlood(dt);
@@ -1073,6 +1497,7 @@ function loop(now){
     for(const a of actors){
       if(a.boost > 0) a.boost -= dt;
       if(a.iframe > 0) a.iframe -= dt;
+      if(a.moveT > 0) a.moveT -= dt;
     }
 
     let doneCount = 0;
