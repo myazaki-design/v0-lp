@@ -42,6 +42,15 @@
     box-shadow:0 6px 26px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.07);
     user-select:none;-webkit-user-select:none;touch-action:none;}
   #actBtn.pressed{background:rgba(120,24,24,.55);border-color:rgba(232,150,150,.6);}
+  #pauseBtn{position:fixed;left:24px;bottom:36px;width:48px;height:48px;border-radius:50%;
+    display:flex;align-items:center;justify-content:center;font-size:17px;letter-spacing:1px;
+    color:var(--bone);background:rgba(14,18,22,.5);border:1px solid rgba(215,209,194,.32);
+    backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);
+    box-shadow:0 4px 18px rgba(0,0,0,.5);cursor:pointer;z-index:6;
+    user-select:none;-webkit-user-select:none;}
+  #pauseBtn:active{background:rgba(215,209,194,.14);}
+  .menu{display:flex;flex-direction:column;gap:13px;width:min(280px,72vw);}
+  .menu .btn{width:100%;padding:14px 0;}
 
   /* ---- overlays ---- */
   .overlay{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;
@@ -115,6 +124,17 @@
   </div>
 </div>
 <div id="actBtn" class="hidden">倒す</div>
+<div id="pauseBtn" class="hidden" aria-label="一時停止">‖</div>
+
+<div id="pause" class="overlay hidden">
+  <h1 class="sm">中 断</h1>
+  <div class="rule"></div>
+  <div class="menu">
+    <button class="btn" id="resumeBtn">再 開</button>
+    <button class="btn" id="muteBtn">消 音</button>
+    <button class="btn" id="giveUpBtn">あきらめる</button>
+  </div>
+</div>
 
 <div id="title" class="overlay">
   <h1>百鬼ノ夜</h1>
@@ -157,6 +177,13 @@ const BLEED_SEC = 10;
 const BOOST_SEC = 3.0;
 const IFRAME_SEC = 1.8;
 const DROP_LIFE = 9;
+
+/* 鬼の知覚(ステルスAI) */
+const SIGHT = 8.0;        // 視認距離(タイル)。壁・背の高い什器で遮られる
+const POINT_BLANK = 2.4;  // 目の前は視界が通らなくても気づく
+const LOSE_TIME = 3.2;    // 見失ってから諦めるまでの秒数
+const SEARCH_TIME = 4.5;  // 最後に居た場所を探る粘り
+const NOISE_LIFE = 0.55;  // 物音が残る秒数
 
 const BLOCKS = '#dLBPbstTepzfkvngcq';
 const OCCLUDE = '#LBvngP';     // 光を遮る背の高いもの
@@ -422,6 +449,7 @@ for(let i=0;i<3;i++){
 let state = 'title';
 let shake = 0, floorFlash = 0;
 let blood = [];
+let noises = [];
 let exitOpen = false, exitFlash = 0;
 let roomToast = 0, roomToastName = '', lastRoom = -2;
 let emissive = [];
@@ -435,9 +463,12 @@ const PALS = [
 function makeActor(fl,gx,gy,kind,pal){
   return {fl, gx, gy, kind, alive:true, baseSpeed:0, face:1,
           mvx:0, mvy:1, moveT:0, pal:pal||0,
-          hp:2, bleed:0, boost:0, iframe:0, dropT:0,
+          hp:2, bleed:0, boost:0, iframe:0, dropT:0, noiseT:0,
           path:[], repath:0, wanderT:0, wx:0, wy:0, stairLock:false,
-          bob:Math.random()*6, stun:0, breaking:null, breakT:0, repairing:false};
+          bob:Math.random()*6, stun:0, breaking:null, breakT:0, repairing:false,
+          // 鬼の知覚状態
+          mode:'patrol', mem:null, memActor:null, goal:null,
+          alertT:0, searchT:0, goalT:0, awareness:0};
 }
 const spd = a => a.baseSpeed * (a.boost > 0 ? 2 : 1);
 let player, npcs, oni, actors, gens, pallets;
@@ -451,11 +482,12 @@ function reset(){
     n.baseSpeed = 2.7; return n;
   });
   oni = makeActor(sp.oni.fl, sp.oni.x, sp.oni.y, 'oni');
-  oni.baseSpeed = 3.1; oni.hp = 99;
+  oni.baseSpeed = 3.05; oni.hp = 99;   // プレイヤー(3.3)よりやや遅く=振り切れる
+  oni.mode = 'patrol'; oni.awareness = 0; oni.mem = null; oni.goal = null;
   actors = [player, ...npcs, oni];
   gens = ST.gens.map(g=>({...g, prog:0, done:false}));
   pallets = ST.pallets.map(p=>({...p, state:'stand', shake:0}));
-  blood = [];
+  blood = []; noises = [];
   exitOpen = false; exitFlash = 0; floorFlash = 0;
   roomToast = 0; lastRoom = -2;
   updateHUD();
@@ -618,53 +650,126 @@ function hit(a){
   oni.repath = 0;
 }
 
-/* ============ 鬼AI ============ */
-function pickTarget(){
-  let best=null, bd=1e9, bleeding=false;
-  for(const a of actors){
-    if(a===oni || !a.alive) continue;
-    const sameFloor = a.fl === oni.fl;
-    const d = Math.hypot(a.gx-oni.gx, a.gy-oni.gy) + (sameFloor?0:14);
-    const isB = a.bleed > 0;
-    if(isB && !bleeding){ bleeding = true; bd = d; best = a; continue; }
-    if(isB === bleeding && d < bd){ bd = d; best = a; }
+/* ============ 物音 ============ */
+function emitNoise(fl,gx,gy,power){ noises.push({fl, x:gx, y:gy, power, life:NOISE_LIFE}); }
+function updateNoises(dt){
+  for(let i=noises.length-1;i>=0;i--){
+    noises[i].life -= dt;
+    if(noises[i].life <= 0) noises.splice(i,1);
   }
-  return [best, best ? (best.fl===oni.fl ? Math.hypot(best.gx-oni.gx, best.gy-oni.gy) : 99) : 0];
+}
+/* 視線: 壁・背の高い什器で遮られたら見えない */
+function lineOfSight(ax,ay,bx,by,fl){
+  const dx=bx-ax, dy=by-ay, dist=Math.hypot(dx,dy);
+  const steps=Math.ceil(dist/0.28);
+  for(let i=1;i<steps;i++){
+    const x=ax+dx*i/steps, y=ay+dy*i/steps;
+    if(occludes(Math.floor(x),Math.floor(y),fl)) return false;
+  }
+  return true;
+}
+
+/* ============ 鬼AI(ステルス) ============ */
+function senseTargets(){
+  // 見える生存者(同じ階・視線が通る/目の前)
+  let seen=null, sd=1e9;
+  for(const a of actors){
+    if(a===oni || !a.alive || a.fl!==oni.fl) continue;
+    const d = Math.hypot(a.gx-oni.gx, a.gy-oni.gy);
+    if(d < POINT_BLANK || (d < SIGHT && lineOfSight(oni.gx,oni.gy,a.gx,a.gy,oni.fl))){
+      if(d < sd){ sd = d; seen = a; }
+    }
+  }
+  // 一番はっきり聞こえる物音
+  let heard=null, hs=-1;
+  for(const nz of noises){
+    if(nz.fl !== oni.fl) continue;
+    const d = Math.hypot(nz.x-oni.gx, nz.y-oni.gy);
+    if(d < nz.power){ const s = nz.power - d*0.7; if(s > hs){ hs = s; heard = nz; } }
+  }
+  return {seen, heard};
+}
+function pickPatrolGoal(){
+  const undone = gens.filter(g=>!g.done);
+  if(undone.length && Math.random() < 0.72){
+    const g = undone[(Math.random()*undone.length)|0];
+    return {fl:g.fl, x:g.x, y:g.y};
+  }
+  const r = ROOMS[(Math.random()*ROOMS.length)|0];
+  return {fl:r.fl, x:(r.x0+r.x1)>>1, y:(r.y0+r.y1)>>1};
 }
 function updateOni(dt){
-  if(oni.stun > 0){ oni.stun -= dt; return; }
+  if(oni.stun > 0){ oni.stun -= dt; oni.awareness = Math.max(0, oni.awareness-dt*0.4); return; }
   if(oni.breaking){
     oni.breakT -= dt;
     oni.breaking.shake = 3;
-    if(oni.breakT <= 0){
-      oni.breaking.state = 'gone';
-      oni.breaking = null;
-      oni.repath = 0;
-    }
+    if(oni.breakT <= 0){ oni.breaking.state='gone'; oni.breaking=null; oni.repath=0; }
     return;
   }
   for(const p of pallets){
     if(p.state !== 'down' || p.fl !== oni.fl) continue;
     if(Math.hypot(p.x+0.5-oni.gx, p.y+0.5-oni.gy) < 0.95){
-      oni.breaking = p; oni.breakT = BREAK_SEC;
-      return;
+      oni.breaking = p; oni.breakT = BREAK_SEC; return;
     }
   }
 
-  const [target, dist] = pickTarget();
-  if(!target) return;
-  oni.repath -= dt;
-  if(oni.repath <= 0){
-    oni.path = bfsPath({fl:oni.fl, x:Math.floor(oni.gx), y:Math.floor(oni.gy)},
-                       {fl:target.fl, x:Math.floor(target.gx), y:Math.floor(target.gy)}, true);
-    oni.path.shift();
-    oni.repath = 0.5;
-  }
-  if(dist < 1.6 && target.fl === oni.fl){
-    const dx = target.gx-oni.gx, dy = target.gy-oni.gy, l = Math.hypot(dx,dy);
-    if(l > 0.01) move(oni, dx/l, dy/l, dt);
-  }else followPath(oni, dt);
+  const {seen, heard} = senseTargets();
 
+  if(seen){
+    if(oni.mode !== 'chase') growl();          // 発見のうなり
+    oni.mode = 'chase'; oni.memActor = seen;
+    oni.mem = {fl:oni.fl, x:seen.gx, y:seen.gy};
+    oni.goal = oni.mem; oni.alertT = 0; oni.awareness = 1;
+  }else{
+    if(oni.mode === 'chase'){
+      oni.alertT += dt;
+      oni.goal = oni.mem;                       // 最後に見た場所へ向かう
+      const reached = oni.mem && Math.hypot(oni.mem.x-oni.gx, oni.mem.y-oni.gy) < 1.0;
+      if(oni.alertT >= LOSE_TIME || reached){
+        oni.mode = 'search'; oni.searchT = SEARCH_TIME;
+        oni.goal = oni.mem; oni.memActor = null;
+      }
+    }
+    // 物音は追跡中でなければ捜索先を上書き
+    if(oni.mode !== 'chase' && heard){
+      oni.mode = 'search';
+      oni.searchT = Math.max(oni.searchT, SEARCH_TIME);
+      oni.goal = {fl:oni.fl, x:heard.x, y:heard.y};
+      oni.awareness = Math.max(oni.awareness, 0.62);
+    }
+    if(oni.mode === 'search'){
+      oni.searchT -= dt;
+      oni.awareness = Math.max(0.32, oni.awareness - dt*0.14);
+      if(oni.searchT <= 0){ oni.mode='patrol'; oni.goal=null; oni.awareness=0; }
+    }
+    if(oni.mode === 'patrol'){
+      oni.awareness = 0;
+      oni.goalT -= dt;
+      if(!oni.goal || oni.goalT <= 0 ||
+         (oni.goal.fl===oni.fl && Math.hypot(oni.goal.x-oni.gx, oni.goal.y-oni.gy) < 1.1)){
+        oni.goal = pickPatrolGoal(); oni.goalT = 6 + Math.random()*5;
+      }
+    }
+  }
+
+  // 目標へ移動
+  if(oni.goal){
+    const gf = oni.goal.fl==null ? oni.fl : oni.goal.fl;
+    oni.repath -= dt;
+    if(oni.repath <= 0){
+      oni.path = bfsPath({fl:oni.fl, x:Math.floor(oni.gx), y:Math.floor(oni.gy)},
+                         {fl:gf, x:Math.floor(oni.goal.x), y:Math.floor(oni.goal.y)}, true);
+      oni.path.shift();
+      oni.repath = oni.mode==='chase' ? 0.32 : 0.6;
+    }
+    if(oni.mode==='chase' && oni.memActor &&
+       Math.hypot(oni.memActor.gx-oni.gx, oni.memActor.gy-oni.gy) < 1.8){
+      const dx=oni.memActor.gx-oni.gx, dy=oni.memActor.gy-oni.gy, l=Math.hypot(dx,dy);
+      if(l>0.01) move(oni, dx/l, dy/l, dt);
+    }else followPath(oni, dt);
+  }
+
+  // 捕獲
   for(const a of actors){
     if(a===oni || !a.alive || a.fl !== oni.fl) continue;
     if(Math.hypot(a.gx-oni.gx, a.gy-oni.gy) < 0.5) hit(a);
@@ -697,6 +802,8 @@ function updateNPC(a, dt){
     }
     if(best) move(a, best[0], best[1], dt);
     a.path.length = 0;
+    a.noiseT -= dt;
+    if(a.noiseT <= 0){ emitNoise(a.fl, a.gx, a.gy, 3.6); a.noiseT = 0.2; }  // 逃げる足音
     return;
   }
   const g = nearestUndoneGen(a);
@@ -717,6 +824,8 @@ function updateNPC(a, dt){
   if(d < 1.15){
     a.repairing = true;
     g.prog += dt / (REPAIR_SEC + 1);
+    a.noiseT -= dt;
+    if(a.noiseT <= 0){ emitNoise(a.fl, g.x+0.5, g.y+0.5, 3.4); a.noiseT = 0.25; }  // 修理音
   }else{
     a.repath -= dt;
     if(a.repath <= 0){
@@ -751,6 +860,7 @@ function tryPress(){
     for(const a of actors)
       if(a.alive && a.fl===p.fl && Math.hypot(a.gx-(p.x+0.5), a.gy-(p.y+0.5)) < 0.55) return;
     p.state = 'down';
+    emitNoise(player.fl, p.x+0.5, p.y+0.5, 9);   // 板を倒す大きな音
     oni.repath = 0;
   }
 }
@@ -780,10 +890,24 @@ function updateBlood(dt){
   }
 }
 
-/* ============ 心音 ============ */
-let ac = null, beatAt = 0;
+/* ============ 音 ============ */
+let ac = null, beatAt = 0, muted = false;
+function growl(){
+  if(!ac || muted) return;
+  const t = ac.currentTime;
+  const o = ac.createOscillator(), g = ac.createGain(), f = ac.createBiquadFilter();
+  o.type = 'sawtooth';
+  o.frequency.setValueAtTime(150, t);
+  o.frequency.exponentialRampToValueAtTime(46, t+0.55);
+  f.type = 'lowpass'; f.frequency.value = 430;
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(0.34, t+0.05);
+  g.gain.exponentialRampToValueAtTime(0.0001, t+0.72);
+  o.connect(f).connect(g).connect(ac.destination);
+  o.start(t); o.stop(t+0.74);
+}
 function thump(strong){
-  if(!ac) return;
+  if(!ac || muted) return;
   const t = ac.currentTime;
   const o = ac.createOscillator(), g = ac.createGain();
   o.type = 'sine'; o.frequency.setValueAtTime(strong?58:50, t);
@@ -796,9 +920,13 @@ function thump(strong){
 function heartbeat(dt){
   if(oni.fl !== player.fl) return;
   const d = Math.hypot(player.gx-oni.gx, player.gy-oni.gy);
-  if(d > 7.5) return;
+  const aw = oni.awareness || 0;
+  if(d > 8 && aw < 0.5) return;              // 見失われていて遠ければ静か
   beatAt -= dt;
-  if(beatAt <= 0){ thump(d < 3.5); beatAt = 0.28 + d*0.11; }
+  if(beatAt <= 0){
+    thump(aw > 0.8 || d < 3.5);
+    beatAt = 0.26 + Math.min(d,8)*0.10 - aw*0.06;
+  }
 }
 
 /* ============ 描画のたね ============ */
@@ -1950,8 +2078,14 @@ function edgeMarker(tx,ty,draw){
 }
 function drawOniIndicator(camX,camY,t){
   const dist = Math.hypot(oni.gx-player.gx, oni.gy-player.gy);
+  const aw = oni.awareness || 0;
+  const chasing = oni.mode === 'chase';
   const near = oni.fl===player.fl ? Math.max(0, 1 - dist/16) : 0;
+  // 見失われていて遠ければ位置を伏せる(=撒けた手応え)
+  const vis = Math.max(near*0.42, aw);
+  if(oni.fl === player.fl && vis < 0.12) return;
   if(oni.fl !== player.fl){
+    if(aw < 0.35) return;                 // 別階かつ無警戒なら表示しない
     const up = oni.fl > player.fl;
     const px = W/2, py = 92;
     ctx.save();
@@ -1969,16 +2103,19 @@ function drawOniIndicator(camX,camY,t){
     return;
   }
   const ox = oni.gx*TILE-camX, oy = oni.gy*TILE-camY;
+  const glow = chasing ? '#ff2a2a' : '#e0902a';        // 追跡=赤 / 捜索=琥珀
+  const eyeC = chasing ? '255,74,68' : '240,176,58';
+  const ringC = chasing ? '206,46,46' : '196,150,58';
   edgeMarker(ox, oy, (px,py,dx,dy)=>{
-    const pulse = 0.55 + 0.45*Math.sin(t*(3 + near*7));
+    const pulse = 0.55 + 0.45*Math.sin(t*(3 + vis*7));
     ctx.save();
-    ctx.globalAlpha = 0.32 + near*0.58*pulse;
-    ctx.shadowColor = '#ff2a2a'; ctx.shadowBlur = 14 + near*18;
-    ctx.fillStyle = 'rgba(26,7,9,.94)';
+    ctx.globalAlpha = 0.28 + vis*0.6*pulse;
+    ctx.shadowColor = glow; ctx.shadowBlur = 12 + vis*18;
+    ctx.fillStyle = chasing ? 'rgba(26,7,9,.94)' : 'rgba(26,18,7,.9)';
     ctx.beginPath(); ctx.arc(px, py, 20, 0, Math.PI*2); ctx.fill();
-    ctx.strokeStyle = `rgba(206,46,46,${0.6+near*0.4})`; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.strokeStyle = `rgba(${ringC},${0.55+vis*0.4})`; ctx.lineWidth = 1.5; ctx.stroke();
     ctx.shadowBlur = 0;
-    ctx.fillStyle = '#ff4a44';
+    ctx.fillStyle = `rgb(${eyeC})`;
     ctx.beginPath(); ctx.arc(px-4.5, py-2, 2.4, 0, Math.PI*2); ctx.fill();
     ctx.beginPath(); ctx.arc(px+4.5, py-2, 2.4, 0, Math.PI*2); ctx.fill();
     ctx.strokeStyle = '#d3cbb6'; ctx.lineWidth = 2;
@@ -1987,7 +2124,7 @@ function drawOniIndicator(camX,camY,t){
     ctx.moveTo(px+7, py-9); ctx.lineTo(px+9, py-15);
     ctx.stroke();
     ctx.translate(px, py); ctx.rotate(Math.atan2(dy,dx));
-    ctx.fillStyle = `rgba(216,52,52,${0.7+near*0.3})`;
+    ctx.fillStyle = `rgba(${eyeC},${0.7+vis*0.3})`;
     ctx.beginPath(); ctx.moveTo(28,0); ctx.lineTo(19,-7); ctx.lineTo(19,7);
     ctx.closePath(); ctx.fill();
     ctx.restore();
@@ -2260,7 +2397,10 @@ function updateHUD(){
 function gameOver(win){
   if(state !== 'play') return;
   state = 'over';
+  paused = false;
   actBtn.classList.add('hidden');
+  pauseBtn.classList.add('hidden');
+  $('pause').classList.add('hidden');
   setTimeout(()=>{
     $('resultTitle').textContent = win ? '脱 出' : '事切レタ';
     $('resultTitle').className = win ? 'win' : '';
@@ -2355,7 +2495,10 @@ function buildStageList(){
 }
 function showSelect(){
   state = 'select';
+  paused = false;
   actBtn.classList.add('hidden');
+  pauseBtn.classList.add('hidden');
+  $('pause').classList.add('hidden');
   $('title').classList.add('hidden');
   $('result').classList.add('hidden');
   $('select').classList.remove('hidden');
@@ -2364,9 +2507,12 @@ function startStage(i){
   if(!ac){ try{ ac = new (window.AudioContext||window.webkitAudioContext)(); }catch(e){} }
   $('select').classList.add('hidden');
   $('result').classList.add('hidden');
+  $('pause').classList.add('hidden');
   loadStage(i);
   reset();
   state = 'play';
+  paused = false;
+  pauseBtn.classList.remove('hidden');
 }
 /* キービジュアルを敷く(Higgsfield生成) */
 function applyArt(){
@@ -2403,6 +2549,36 @@ $('backBtn').onclick = ()=>{
 $('retryBtn').onclick = ()=> startStage(stageIndex);
 $('selBtn').onclick = showSelect;
 
+/* ============ 一時停止・オプション ============ */
+let paused = false;
+const pauseBtn = document.getElementById('pauseBtn');
+function updateMuteLabel(){ $('muteBtn').textContent = muted ? '消音 解除' : '消 音'; }
+function openPause(){
+  if(state !== 'play' || paused) return;
+  paused = true;
+  updateMuteLabel();
+  actBtn.classList.add('hidden');
+  pauseBtn.classList.add('hidden');
+  $('pause').classList.remove('hidden');
+}
+function closePause(){
+  if(!paused) return;
+  paused = false;
+  $('pause').classList.add('hidden');
+  pauseBtn.classList.remove('hidden');
+  last = performance.now();          // 中断中の経過で dt が飛ばないように
+}
+pauseBtn.addEventListener('click', openPause);
+$('resumeBtn').onclick = closePause;
+$('muteBtn').onclick = ()=>{ muted = !muted; updateMuteLabel(); };
+$('giveUpBtn').onclick = ()=>{ paused = false; $('pause').classList.add('hidden'); showSelect(); };
+window.addEventListener('keydown', e=>{
+  if(e.key === 'Escape'){
+    if(paused) closePause();
+    else openPause();
+  }
+});
+
 /* ============ メインループ ============ */
 window.onerror = (msg, src, line)=>{
   const d = document.createElement('div');
@@ -2413,13 +2589,17 @@ window.onerror = (msg, src, line)=>{
 loadStage(0);
 reset();
 buildStageList();
+/* 調整用: 鬼の知覚状態を覗く */
+window.__oni = ()=>({mode:oni.mode, awareness:+oni.awareness.toFixed(2),
+                     noises:noises.length, dist:+Math.hypot(player.gx-oni.gx, player.gy-oni.gy).toFixed(1),
+                     sameFloor:oni.fl===player.fl});
 let last = performance.now();
 function loop(now){
   const dt = Math.min((now-last)/1000, 0.05);
   last = now;
   const t = now/1000;
 
-  if(state === 'play'){
+  if(state === 'play' && !paused){
     player.repairing = false;
     const [ix,iy] = playerInput();
     const pNear = nearestStandingPallet(player);
@@ -2432,6 +2612,21 @@ function loop(now){
     updateStairs(player);
     if(gNear){ player.repairing = true; gNear.prog += dt / REPAIR_SEC; }
 
+    // 物音を出す(歩きはごく静か / 修理・水・手負いの疾走は大きい)
+    player.noiseT -= dt;
+    if(player.noiseT <= 0){
+      const moving = !!(ix||iy);
+      let power = 0;
+      if(player.repairing) power = 3.6;
+      if(moving){
+        if(player.boost > 0)        power = Math.max(power, 7.8);  // 手負いで走ると響く
+        else if(inWater(player))    power = Math.max(power, 4.2);  // 湯を掻き分ける音
+        else                        power = Math.max(power, 2.2);  // 通常歩行=ほぼ無音
+      }
+      if(power > 0) emitNoise(player.fl, player.gx, player.gy, power);
+      player.noiseT = 0.18;
+    }
+
     const ri = roomAt(Math.floor(player.gx), Math.floor(player.gy), player.fl);
     if(ri !== lastRoom){
       lastRoom = ri;
@@ -2441,6 +2636,7 @@ function loop(now){
 
     for(const n of npcs) if(n.alive) updateNPC(n, dt);
     updateOni(dt);
+    updateNoises(dt);
     updateBlood(dt);
     heartbeat(dt);
 
