@@ -25,3 +25,5 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+# ゲーム配布ビルド(node public/game/build.mjs で再生成)
+public/game/dist/src/
