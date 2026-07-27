@@ -39,6 +39,7 @@
 | `hyakki-no-yoru.html` | 単一ファイルの完全版。配布や公開はこれだけで足ります |
 | `src/school-demon.html` | 開発用のソース。画像を外部ファイルとして読み込みます |
 | `src/assets/art.js` | キービジュアル(WebP を data URI で格納) |
+| `src/assets/bgm.js` | BGM(Opus を data URI で格納。継ぎ目のないループ) |
 
 改造する場合は `src/` を編集し、`node build.mjs` で単一ファイルを組み直せます。
 

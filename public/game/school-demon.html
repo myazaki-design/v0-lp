@@ -165,6 +165,7 @@
 </div>
 
 <script src="assets/art.js"></script>
+<script src="assets/bgm.js"></script>
 <script>
 (()=>{
 /* ============ 基本設定 ============ */
@@ -898,6 +899,7 @@ function updateBlood(dt){
 /* ============ 音(WebAudioで合成) ============ */
 let ac = null, beatAt = 0, muted = false;
 let master = null, noiseBuf = null, drone = null, stepT = 0, sparkT = 0;
+let musicSrc = null, musicGain = null, musicFilt = null;
 
 function initAudio(){
   if(ac) return;
@@ -910,6 +912,32 @@ function initAudio(){
   const d = noiseBuf.getChannelData(0);
   for(let i=0;i<len;i++) d[i] = Math.random()*2-1;
   startDrone();
+  startMusic();
+}
+
+/* --- 生成されたBGMを敷く(無ければ合成ドローンだけで鳴る) --- */
+function startMusic(){
+  const src = window.GAME_BGM;
+  if(!src || !ac) return;
+  musicGain = ac.createGain(); musicGain.gain.value = 0.0001;
+  musicFilt = ac.createBiquadFilter();
+  musicFilt.type = 'lowpass'; musicFilt.frequency.value = 1400; musicFilt.Q.value = 0.7;
+  musicFilt.connect(musicGain).connect(master);
+  const b64 = src.slice(src.indexOf(',')+1);
+  const bin = atob(b64);
+  const buf = new Uint8Array(bin.length);
+  for(let i=0;i<bin.length;i++) buf[i] = bin.charCodeAt(i);
+  ac.decodeAudioData(buf.buffer,
+    dec=>{
+      musicSrc = ac.createBufferSource();
+      musicSrc.buffer = dec;
+      musicSrc.loop = true;
+      musicSrc.connect(musicFilt);
+      musicSrc.start();
+      musicGain.gain.setTargetAtTime(1.0, ac.currentTime, 2.5);
+      if(drone) drone.g.gain.setTargetAtTime(0.34, ac.currentTime, 2.5); // 合成ドローンは下支えに回す
+    },
+    ()=>{ /* デコード不可なら合成ドローンのまま */ });
 }
 function setMuted(m){
   muted = m;
@@ -959,12 +987,21 @@ function startDrone(){
   drone = {g, f, sh, pl};
 }
 function setTension(v){          // v: 0..1
-  if(!ac || !drone) return;
+  if(!ac) return;
   const t = ac.currentTime;
-  drone.f.frequency.setTargetAtTime(200 + v*980, t, 0.6);
-  drone.g.gain.setTargetAtTime(0.9 + v*0.5, t, 0.6);
-  drone.sh.gain.setTargetAtTime(0.0001 + v*v*0.34, t, 0.5);
-  drone.pl.gain.setTargetAtTime(0.0001 + Math.max(0, v-0.45)*0.5, t, 0.4);
+  if(drone){
+    const base = musicSrc ? 0.34 : 0.9;   // BGMが鳴っていれば合成ドローンは控えめに
+    drone.f.frequency.setTargetAtTime(200 + v*980, t, 0.6);
+    drone.g.gain.setTargetAtTime(base + v*0.5, t, 0.6);
+    drone.sh.gain.setTargetAtTime(0.0001 + v*v*0.34, t, 0.5);
+    drone.pl.gain.setTargetAtTime(0.0001 + Math.max(0, v-0.45)*0.5, t, 0.4);
+  }
+  // BGM本体も緊張で開き、追跡時はわずかに前のめりになる
+  if(musicGain && musicFilt){
+    musicFilt.frequency.setTargetAtTime(1200 + v*7000, t, 0.7);
+    musicGain.gain.setTargetAtTime(1.0 + v*0.35, t, 0.7);
+  }
+  if(musicSrc) musicSrc.playbackRate.setTargetAtTime(1 + v*0.06, t, 1.2);
 }
 
 /* --- 部品 --- */

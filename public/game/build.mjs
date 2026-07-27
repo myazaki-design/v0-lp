@@ -18,15 +18,18 @@ const DIST = join(HERE, 'dist');
 const NAME = 'hyakki-no-yoru';
 
 const src = readFileSync(join(HERE, 'school-demon.html'), 'utf8');
-const art = readFileSync(join(HERE, 'assets', 'art.js'), 'utf8');
 
 /* 外部スクリプトを埋め込んで単一ファイルにする */
-const TAG = '<script src="assets/art.js"></script>';
-if (!src.includes(TAG)) {
-  console.error('× assets/art.js の読み込みタグが見つかりません。');
-  process.exit(1);
+let standalone = src;
+for (const asset of ['art.js', 'bgm.js']) {
+  const TAG = `<script src="assets/${asset}"></script>`;
+  if (!standalone.includes(TAG)) {
+    console.error(`× assets/${asset} の読み込みタグが見つかりません。`);
+    process.exit(1);
+  }
+  const body = readFileSync(join(HERE, 'assets', asset), 'utf8');
+  standalone = standalone.replace(TAG, '<script>\n' + body + '\n</script>');
 }
-let standalone = src.replace(TAG, '<script>\n' + art + '\n</script>');
 
 /* 調整用のデバッグフックは配布版から外す */
 standalone = standalone.replace(
@@ -43,6 +46,7 @@ const SRCDIR = join(DIST, 'src');
 mkdirSync(join(SRCDIR, 'assets'), { recursive: true });
 cpSync(join(HERE, 'school-demon.html'), join(SRCDIR, 'school-demon.html'));
 cpSync(join(HERE, 'assets', 'art.js'), join(SRCDIR, 'assets', 'art.js'));
+cpSync(join(HERE, 'assets', 'bgm.js'), join(SRCDIR, 'assets', 'bgm.js'));
 
 writeFileSync(join(DIST, 'README.md'), `# 百鬼ノ夜 — 配布一式
 
@@ -85,6 +89,7 @@ writeFileSync(join(DIST, 'README.md'), `# 百鬼ノ夜 — 配布一式
 | \`${NAME}.html\` | 単一ファイルの完全版。配布や公開はこれだけで足ります |
 | \`src/school-demon.html\` | 開発用のソース。画像を外部ファイルとして読み込みます |
 | \`src/assets/art.js\` | キービジュアル(WebP を data URI で格納) |
+| \`src/assets/bgm.js\` | BGM(Opus を data URI で格納。継ぎ目のないループ) |
 
 改造する場合は \`src/\` を編集し、\`node build.mjs\` で単一ファイルを組み直せます。
 
