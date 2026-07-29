@@ -62,6 +62,11 @@
   .overlay::after{content:"";position:absolute;inset:0;pointer-events:none;
     background:radial-gradient(75% 60% at 50% 45%, rgba(0,0,0,0) 40%, rgba(0,0,0,.72) 100%);}
   .overlay > *{position:relative;z-index:1;}
+  /* 深度マップによる視差レイヤー */
+  canvas.pfx{position:absolute;inset:0;width:100%;height:100%;display:block;z-index:0;
+    pointer-events:none;}
+  .shot canvas.pfx{position:absolute;inset:0;width:100%;height:100%;
+    image-rendering:auto;filter:saturate(.92) contrast(1.05) brightness(.94);}
   .overlay h1{font-size:clamp(30px,9vw,44px);letter-spacing:.4em;font-weight:600;
     text-indent:.4em;text-shadow:0 0 30px rgba(156,31,31,.5), 0 2px 0 rgba(0,0,0,.8);}
   .overlay h1.sm{font-size:clamp(17px,5vw,21px);letter-spacing:.5em;
@@ -166,6 +171,7 @@
 
 <script src="assets/art.js"></script>
 <script src="assets/bgm.js"></script>
+<script src="assets/depth.js"></script>
 <script>
 (()=>{
 /* ============ 基本設定 ============ */
@@ -2665,6 +2671,8 @@ function buildStageList(){
       const im = document.createElement('img');
       im.src = art; im.alt = s.name; im.draggable = false;
       shot.appendChild(im);
+      const dep = window.GAME_DEPTH && window.GAME_DEPTH[s.id];
+      PFX.attach(shot, art, dep, {strength:18, scrim:[1.0, 0.55, 0.55]});
     }else{
       const cvs = document.createElement('canvas');
       shot.appendChild(cvs);
@@ -2708,7 +2716,150 @@ function startStage(i){
   paused = false;
   pauseBtn.classList.remove('hidden');
 }
-/* キービジュアルを敷く(Higgsfield生成) */
+/* ============ 深度マップによる視差 ============
+   一枚絵と深度マップをWebGLで重ね、手前ほど大きくずらして奥行きを出す。
+   深度が無い・WebGLが使えない場合は静止画のまま(呼び出し側で分岐)。 */
+const PFX = (()=>{
+  const surfaces = [];
+  let px = 0, py = 0, tx = 0, ty = 0, running = false;
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const VS = 'attribute vec2 p;varying vec2 v;void main(){v=vec2(p.x*.5+.5,.5-p.y*.5);gl_Position=vec4(p,0.,1.);}';
+  const FS = [
+    'precision mediump float;varying vec2 v;',
+    'uniform sampler2D uTex,uDep;uniform vec2 uOff;uniform vec3 uScrim;',
+    'void main(){',
+    '  vec2 uv = v;',
+    '  for(int i=0;i<3;i++){ uv = v + uOff * (texture2D(uDep, uv).r - 0.45); }',
+    '  vec3 c = texture2D(uTex, clamp(uv, 0.002, 0.998)).rgb;',
+    '  c *= mix(uScrim.x, uScrim.y, smoothstep(uScrim.z, 1.0, v.y));',
+    '  gl_FragColor = vec4(c, 1.0);',
+    '}'].join('\n');
+
+  function build(canvas, artSrc, depSrc, opt){
+    const gl = canvas.getContext('webgl', {alpha:false, antialias:false, depth:false});
+    if(!gl) return null;
+    const mk=(t,s)=>{const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);return o;};
+    const pr = gl.createProgram();
+    gl.attachShader(pr, mk(gl.VERTEX_SHADER,VS));
+    gl.attachShader(pr, mk(gl.FRAGMENT_SHADER,FS));
+    gl.linkProgram(pr);
+    if(!gl.getProgramParameter(pr, gl.LINK_STATUS)) return null;
+    gl.useProgram(pr);
+    const b = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, b);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1,3,-1,-1,3]), gl.STATIC_DRAW);
+    const a = gl.getAttribLocation(pr,'p');
+    gl.enableVertexAttribArray(a); gl.vertexAttribPointer(a,2,gl.FLOAT,false,0,0);
+    gl.uniform1i(gl.getUniformLocation(pr,'uTex'),0);
+    gl.uniform1i(gl.getUniformLocation(pr,'uDep'),1);
+    const sc = opt.scrim || [0.98, 0.30, 0.42];
+    gl.uniform3f(gl.getUniformLocation(pr,'uScrim'), sc[0], sc[1], sc[2]);
+    const uOff = gl.getUniformLocation(pr,'uOff');
+
+    const tex = u=>{
+      const t=gl.createTexture(); gl.activeTexture(gl.TEXTURE0+u); gl.bindTexture(gl.TEXTURE_2D,t);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+      return t;
+    };
+    const tA = tex(0), tD = tex(1);
+    const s = {canvas, gl, uOff, ready:false, k:(opt.strength||30)/1000, cover:opt.cover!==false};
+    let n = 0;
+    const done = ()=>{ if(++n === 2) s.ready = true; };
+    const load = (src, unit, t)=>{
+      const im = new Image();
+      im.onload = ()=>{
+        if(unit===0){ s.iw = im.width; s.ih = im.height; }
+        gl.activeTexture(gl.TEXTURE0+unit); gl.bindTexture(gl.TEXTURE_2D, t);
+        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGB,gl.RGB,gl.UNSIGNED_BYTE, im);
+        done();
+      };
+      im.onerror = done;
+      im.src = src;
+    };
+    load(artSrc, 0, tA); load(depSrc, 1, tD);
+    return s;
+  }
+
+  /* 表示領域に合わせて解像度を調整する(cover 相当) */
+  function fit(s){
+    const r = s.canvas.getBoundingClientRect();
+    if(!r.width || !r.height) return false;
+    const dpr = Math.min(devicePixelRatio||1, 2);
+    const w = Math.max(1, Math.round(r.width*dpr)), h = Math.max(1, Math.round(r.height*dpr));
+    if(s.canvas.width !== w || s.canvas.height !== h){
+      s.canvas.width = w; s.canvas.height = h;
+    }
+    const gl = s.gl;
+    if(s.cover && s.iw){
+      // 画像比を保ったまま短辺に合わせ、はみ出しは切る
+      const ia = s.iw/s.ih, ca = w/h;
+      let vw = w, vh = h, ox = 0, oy = 0;
+      if(ca > ia){ vh = Math.round(w/ia); oy = Math.round((h-vh)/2); }
+      else       { vw = Math.round(h*ia); ox = Math.round((w-vw)/2); }
+      gl.viewport(ox, oy, vw, vh);
+    } else gl.viewport(0,0,w,h);
+    return true;
+  }
+
+  function frame(t){
+    const ax = still ? 0 : Math.sin(t/2600)*0.16;
+    const ay = still ? 0 : Math.cos(t/3400)*0.10;
+    px += ((tx + ax) - px) * 0.06;
+    py += ((ty + ay) - py) * 0.06;
+    for(const s of surfaces){
+      if(!s.ready || !s.canvas.isConnected) continue;
+      if(s.canvas.offsetParent === null) continue;      // 非表示なら描かない
+      if(!fit(s)) continue;
+      s.gl.uniform2f(s.uOff, -px*s.k, -py*s.k);
+      s.gl.drawArrays(s.gl.TRIANGLES, 0, 3);
+    }
+    requestAnimationFrame(frame);
+  }
+
+  addEventListener('pointermove', e=>{
+    tx = (e.clientX/innerWidth  - 0.5) * 2;
+    ty = (e.clientY/innerHeight - 0.5) * 2;
+  }, {passive:true});
+  addEventListener('deviceorientation', e=>{
+    if(e.gamma == null) return;
+    tx = Math.max(-1, Math.min(1, e.gamma/28));
+    ty = Math.max(-1, Math.min(1, (e.beta-45)/28));
+  }, {passive:true});
+
+  return {
+    /* 成功したら canvas を返す。使えなければ null */
+    attach(host, artSrc, depSrc, opt){
+      if(!artSrc || !depSrc) return null;
+      const c = document.createElement('canvas');
+      c.className = 'pfx';
+      host.appendChild(c);
+      const s = build(c, artSrc, depSrc, opt||{});
+      if(!s){ c.remove(); return null; }
+      surfaces.push(s);
+      if(!running){ running = true; requestAnimationFrame(frame); }
+      return c;
+    },
+    /* attach が返した canvas を取り外す(GLコンテキストも解放) */
+    detach(c){
+      if(!c) return;
+      const i = surfaces.findIndex(s=>s.canvas===c);
+      if(i >= 0){
+        const ext = surfaces[i].gl.getExtension('WEBGL_lose_context');
+        if(ext) ext.loseContext();
+        surfaces.splice(i,1);
+      }
+      c.remove();
+    }
+  };
+})();
+
+/* キービジュアルを敷く(Higgsfield生成)。
+   深度マップがあれば視差レイヤーを重ね、無ければ従来どおり背景画像のまま。 */
+const DEP = ()=> window.GAME_DEPTH || {};
 function applyArt(){
   const A = window.GAME_ART;
   if(!A) return;
@@ -2719,18 +2870,27 @@ function applyArt(){
       `linear-gradient(180deg, rgba(5,7,9,.32) 0%, rgba(5,7,9,.34) 34%, rgba(5,7,9,.62) 72%, rgba(5,7,9,.9) 100%), url("${A.title}")`;
     t.style.backgroundSize = 'cover';
     t.style.backgroundPosition = 'center 28%';
+    PFX.attach(t, A.title, DEP().title, {strength:34, scrim:[0.72, 0.14, 0.30]});
   }
 }
+let resultPfx = null, resultPfxWin = null;
 function dressResult(win){
   const A = window.GAME_ART;
   const r = $('result');
   if(!A){ r.style.backgroundImage = ''; return; }
   const img = win ? A.title : (A.oni || A.title);
+  const dep = win ? DEP().title : (DEP().oni || DEP().title);
   r.style.backgroundColor = 'transparent';
   r.style.backgroundImage =
     `linear-gradient(180deg, rgba(5,7,9,.7) 0%, rgba(5,7,9,.8) 50%, rgba(5,7,9,.94) 100%), url("${img}")`;
   r.style.backgroundSize = 'cover';
   r.style.backgroundPosition = 'center';
+  // 勝敗で絵が変わるので、変わったときだけ作り直す
+  if(resultPfxWin !== win){
+    PFX.detach(resultPfx);
+    resultPfx = PFX.attach(r, img, dep, {strength:26, scrim:[0.5, 0.12, 0.2]});
+    resultPfxWin = win;
+  }
 }
 applyArt();
 

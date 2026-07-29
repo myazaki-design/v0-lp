@@ -21,7 +21,7 @@ const src = readFileSync(join(HERE, 'school-demon.html'), 'utf8');
 
 /* 外部スクリプトを埋め込んで単一ファイルにする */
 let standalone = src;
-for (const asset of ['art.js', 'bgm.js']) {
+for (const asset of ['art.js', 'bgm.js', 'depth.js']) {
   const TAG = `<script src="assets/${asset}"></script>`;
   if (!standalone.includes(TAG)) {
     console.error(`× assets/${asset} の読み込みタグが見つかりません。`);
@@ -47,6 +47,7 @@ mkdirSync(join(SRCDIR, 'assets'), { recursive: true });
 cpSync(join(HERE, 'school-demon.html'), join(SRCDIR, 'school-demon.html'));
 cpSync(join(HERE, 'assets', 'art.js'), join(SRCDIR, 'assets', 'art.js'));
 cpSync(join(HERE, 'assets', 'bgm.js'), join(SRCDIR, 'assets', 'bgm.js'));
+cpSync(join(HERE, 'assets', 'depth.js'), join(SRCDIR, 'assets', 'depth.js'));
 
 writeFileSync(join(DIST, 'README.md'), `# 百鬼ノ夜 — 配布一式
 
@@ -90,6 +91,7 @@ writeFileSync(join(DIST, 'README.md'), `# 百鬼ノ夜 — 配布一式
 | \`src/school-demon.html\` | 開発用のソース。画像を外部ファイルとして読み込みます |
 | \`src/assets/art.js\` | キービジュアル(WebP を data URI で格納) |
 | \`src/assets/bgm.js\` | BGM(Opus を data URI で格納。継ぎ目のないループ) |
+| \`src/assets/depth.js\` | 深度マップ(キービジュアルの視差表現に使用) |
 
 改造する場合は \`src/\` を編集し、\`node build.mjs\` で単一ファイルを組み直せます。
 
@@ -240,6 +242,7 @@ const page = `<!DOCTYPE html>
       <tr><td><code>src/school-demon.html</code></td><td>開発用のソース。素材を外部ファイルとして読み込みます</td></tr>
       <tr><td><code>src/assets/art.js</code></td><td>キービジュアル(WebP を data URI で格納)</td></tr>
       <tr><td><code>src/assets/bgm.js</code></td><td>BGM(Opus を data URI で格納。継ぎ目のないループ)</td></tr>
+      <tr><td><code>src/assets/depth.js</code></td><td>深度マップ(キービジュアルの視差表現に使用)</td></tr>
       <tr><td><code>README.md</code></td><td>遊びかたと構成の説明</td></tr>
     </table>
   </section>

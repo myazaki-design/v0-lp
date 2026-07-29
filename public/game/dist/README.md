@@ -40,6 +40,7 @@
 | `src/school-demon.html` | 開発用のソース。画像を外部ファイルとして読み込みます |
 | `src/assets/art.js` | キービジュアル(WebP を data URI で格納) |
 | `src/assets/bgm.js` | BGM(Opus を data URI で格納。継ぎ目のないループ) |
+| `src/assets/depth.js` | 深度マップ(キービジュアルの視差表現に使用) |
 
 改造する場合は `src/` を編集し、`node build.mjs` で単一ファイルを組み直せます。
 
